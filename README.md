@@ -56,6 +56,12 @@ The always-on-top ambient window is available through:
 pocket-office floating
 ```
 
+### Local skill dashboard
+
+From a source checkout, run `python3 scripts/skill-monitor/server.py --open` (Python 3.11 or later). Open **Activity** and select a conversation to read excerpts from its two most recent completed exchanges. Messages are read on demand from local Codex or Claude records. The dashboard listens on `127.0.0.1`.
+
+In the terminal office, press **Shift+S** to open the same monitor, then **Tab** to **Chats** and **Enter** to read a conversation. **Esc** returns to the previous view. The macOS launcher starts both the local service and the terminal view. [Open Pocket Office Dashboard](scripts/skill-monitor/Open%20Pocket%20Office%20Dashboard.command). Set `POCKET_OFFICE_SKILL_PROJECT` to the workspace whose skills and hooks you want to inspect.
+
 ## Features
 
 <!-- features:start · generated from site/src/features.json by `just gen-readme` — edit the JSON, not this table -->

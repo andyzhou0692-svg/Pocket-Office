@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#173b35">
+  <title>Skill monitor · Pocket Office</title>
+  <link rel="stylesheet" href="/monitor.css">
+  <script defer src="/monitor.js"></script>
+</head>
+<body>
+  <a class="skip" href="#monitor">Skip to dashboard</a>
+  <header class="masthead">
+    <div class="frame mast-inner">
+      <span class="brand"><i class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i></i>Pocket Office</span>
+      <div class="sync"><span class="sync-state" id="sync" role="status">Connecting</span><span id="updated"></span>
+        <button id="refresh" type="button" aria-label="Refresh dashboard" title="Refresh dashboard"><span aria-hidden="true">↻</span></button>
+      </div>
+    </div>
+  </header>
+  <main id="monitor" class="frame" tabindex="-1">
+    <header class="title-row">
+      <div><h1>Skill monitor</h1><p id="date-line" class="date-line">Local skill activity</p></div>
+      <div class="period-field"><label for="period">Period</label>
+        <select id="period"><option value="today">Today</option><option value="week" selected>This week</option><option value="previous">Last week</option><option value="month">Last 30 days</option></select>
+      </div>
+    </header>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <nav aria-label="Monitor views" id="navigation">
+      <button type="button" data-view="skills" aria-current="page">Skills</button>
+      <button type="button" data-view="activity">Activity</button>
+      <button type="button" data-view="hooks">Harnesses &amp; hooks</button>
+    </nav>
+    <section class="filter-row" aria-label="Activity filters" id="filter-row" hidden>
+      <div class="filter-field"><label for="harness">Harness</label><select id="harness"></select></div>
+      <div class="filter-field" id="agent-field"><label for="agent">Agent</label><select id="agent"></select></div>
+      <button class="text-button" id="reset" type="button" hidden>Clear filters</button>
+    </section>
+    <div id="coverage-alert" class="notice" hidden></div>
+    <section id="metrics" aria-label="Activity totals" class="metrics" hidden></section>
+    <section id="content" aria-label="Monitor detail"><div class="empty initial"><h2>Loading activity…</h2></div></section>
+    <p id="excerpt-feedback" class="sr-only" role="status"></p>
+    <details id="sources" class="notes" hidden><summary>Data coverage</summary><ul id="source-notes"></ul></details>
+    <noscript>This dashboard needs JavaScript to load local activity.</noscript>
+  </main>
+</body>
+</html>

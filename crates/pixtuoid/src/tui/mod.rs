@@ -2,6 +2,7 @@ pub mod connection;
 pub mod dashboard;
 pub mod hit_test;
 pub mod renderer;
+mod skill_monitor;
 pub mod tui_renderer;
 mod ui_state;
 pub mod welcome;
@@ -118,6 +119,7 @@ enum KeyAction {
     DashboardFocus,
     /// `Esc`/`Tab`: close without jumping.
     DashboardClose,
+    SkillMonitor,
     /// Open/close the Sources panel (`s`, from the normal scene; `s`/Esc closes).
     /// (Variant + module keep the historical `Connection`/`connection` names.)
     ToggleConnection,
@@ -365,6 +367,7 @@ fn dispatch_key(
             _ if is_quit_chord(code, mods) => KeyAction::Quit,
             (KeyCode::Esc, _) | (KeyCode::Tab, _) => KeyAction::DashboardClose,
             (KeyCode::Enter, _) => KeyAction::DashboardJump,
+            (KeyCode::Char('s'), _) => KeyAction::SkillMonitor,
             (KeyCode::Char('f'), _) => KeyAction::DashboardFocus,
             (KeyCode::Up, _) | (KeyCode::Char('k'), _) => KeyAction::DashboardUp,
             (KeyCode::Down, _) | (KeyCode::Char('j'), _) => KeyAction::DashboardDown,
@@ -396,6 +399,7 @@ fn dispatch_key(
         KeyCode::Char('p') => KeyAction::TogglePause,
         KeyCode::Char('?') => KeyAction::ToggleHelp,
         KeyCode::Tab => KeyAction::ToggleDashboard,
+        KeyCode::Char('S') => KeyAction::SkillMonitor,
         // `s` opens the Sources panel (connection + health + live). Renamed from
         // `c`/"Connection" once the panel grew past bind/unbind into a per-source
         // board; `Ctrl+C` stays the quit chord (handled above).
@@ -610,6 +614,9 @@ pub(crate) async fn run_tui(session: TuiSession) -> Result<()> {
     // loop keeps the terminal lifecycle and the renderer/config/install side
     // effects (see ui_state.rs).
     let mut ui = ui_state::UiState::new(theme, onboarding_ui, version_popup, socket_path, log_path);
+    if std::env::var_os("POCKET_OFFICE_OPEN_SKILLS").is_some() {
+        skill_monitor::show(&mut renderer.terminal)?;
+    }
     let mut last_layout_sig: Option<(u16, u16)> = None;
 
     let result: Result<()> = (async {
@@ -748,6 +755,7 @@ pub(crate) async fn run_tui(session: TuiSession) -> Result<()> {
                                 renderer.set_debug_walkable(!on);
                             }
                             KeyAction::ToggleDashboard => ui.toggle_dashboard(&snapshot),
+                            KeyAction::SkillMonitor => skill_monitor::show(&mut renderer.terminal)?,
                             KeyAction::DashboardClose => ui.close_dashboard(),
                             KeyAction::DashboardUp => ui.dashboard_move(&snapshot, -1),
                             KeyAction::DashboardDown => ui.dashboard_move(&snapshot, 1),

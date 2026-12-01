@@ -37,10 +37,10 @@ pub(crate) fn paint_dashboard(
     if rows.is_empty() {
         let area = centered_in(
             bounds,
-            24 + 2 * super::PANEL_PAD_X,
+            38 + 2 * super::PANEL_PAD_X,
             2 + 2 * super::PANEL_PAD_Y,
         );
-        let inner = super::borderless_panel(f, area, Some("Agents"), theme);
+        let inner = super::borderless_panel(f, area, Some("Agents   [s] Skills"), theme);
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "No active agents",
@@ -60,7 +60,7 @@ pub(crate) fn paint_dashboard(
     );
     // Hint in the title (borderless — it's the panel's first inner row).
     let title = format!(
-        " Agents ({})  [\u{2191}\u{2193} \u{2190}\u{2192} z \u{23ce} esc] ",
+        " Agents ({})  [s Skills] [\u{2191}\u{2193} \u{2190}\u{2192} z \u{23ce} esc] ",
         rows.len()
     );
     let inner = super::borderless_panel(f, area, Some(&title), theme);
