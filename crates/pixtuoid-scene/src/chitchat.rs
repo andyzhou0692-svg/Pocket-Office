@@ -407,7 +407,14 @@ pub fn update_and_collect(
     visitors: &[Visitor],
     now: SystemTime,
 ) -> Vec<ChitchatBubble> {
-    update_and_collect_with_behavior(state, floor_idx, visitors, now, &DEFAULT_BEHAVIOR)
+    update_and_collect_with_behavior(
+        state,
+        floor_idx,
+        visitors,
+        now,
+        &DEFAULT_BEHAVIOR,
+        |_, _| {},
+    )
 }
 
 pub(crate) fn update_and_collect_with_behavior(
@@ -416,6 +423,7 @@ pub(crate) fn update_and_collect_with_behavior(
     visitors: &[Visitor],
     now: SystemTime,
     behavior: &'static BehaviorPack,
+    mut on_line: impl FnMut(AgentId, &'static str),
 ) -> Vec<ChitchatBubble> {
     // Expire old conversations.
     state.retain(|_, chat| !chat.is_expired(now));
@@ -454,6 +462,7 @@ pub(crate) fn update_and_collect_with_behavior(
                 let (_, text) = chat
                     .current_bubble_with_dialogue(now, behavior.dialogue_for_role(*role))
                     .expect("current speaker guarantees a current bubble");
+                on_line(speaker_id, text);
                 bubbles.push(ChitchatBubble {
                     text,
                     anchor: *anchor,
@@ -651,8 +660,14 @@ mod tests {
         let now = base_time();
         let visitors = vec![vis(0, "/a", None), vis(0, "/b", None)];
         let mut state = HashMap::new();
-        let bubbles =
-            update_and_collect_with_behavior(&mut state, 0, &visitors, now, &GOLDMAN_BEHAVIOR);
+        let bubbles = update_and_collect_with_behavior(
+            &mut state,
+            0,
+            &visitors,
+            now,
+            &GOLDMAN_BEHAVIOR,
+            |_, _| {},
+        );
         assert_eq!(bubbles.len(), 1);
         assert!(GOLDMAN_BEHAVIOR.dialogue.contains(&bubbles[0].text));
         assert!(!DEFAULT_BEHAVIOR.dialogue.contains(&bubbles[0].text));
@@ -670,19 +685,23 @@ mod tests {
         let mut saw_standard = false;
 
         for turn in 0..TURNS {
+            let mut spoken = Vec::new();
             let bubbles = update_and_collect_with_behavior(
                 &mut state,
                 0,
                 &visitors,
                 now + Duration::from_millis(turn * TURN_MS),
                 &GOLDMAN_BEHAVIOR,
+                |id, text| spoken.push((id, text)),
             );
             let bubble = &bubbles[0];
             if bubble.anchor == nepo.anchor {
                 saw_nepo = true;
+                assert_eq!(spoken, [(nepo.agent_id, bubble.text)]);
                 assert!(NEPO_DIALOGUE.contains(&bubble.text));
             } else {
                 saw_standard = true;
+                assert_eq!(spoken, [(standard.agent_id, bubble.text)]);
                 assert_eq!(bubble.anchor, standard.anchor);
                 assert!(GOLDMAN_DIALOGUE.contains(&bubble.text));
                 assert!(!NEPO_DIALOGUE.contains(&bubble.text));
@@ -731,6 +750,37 @@ mod tests {
             dialogue_role,
             ..vis(wp_idx, id, room_id)
         }
+    }
+
+    #[test]
+    fn stored_exchange_cannot_emit_after_its_listeners_leave() {
+        let now = base_time();
+        let mut state = HashMap::new();
+        let guests = [vis(1, "a", None), vis(1, "b", None)];
+        let mut spoken = Vec::new();
+        update_and_collect_with_behavior(
+            &mut state,
+            0,
+            &guests,
+            now,
+            &GOLDMAN_BEHAVIOR,
+            |id, _| spoken.push(id),
+        );
+        assert_eq!(spoken.len(), 1);
+        spoken.clear();
+        let bubbles = update_and_collect_with_behavior(
+            &mut state,
+            0,
+            &guests[..1],
+            now + Duration::from_secs(1),
+            &GOLDMAN_BEHAVIOR,
+            |id, _| spoken.push(id),
+        );
+        assert!(
+            !state.is_empty(),
+            "this case exercises an unexpired exchange"
+        );
+        assert!(bubbles.is_empty() && spoken.is_empty());
     }
 
     #[test]

@@ -5,6 +5,7 @@
 mod geometry;
 mod illustrated;
 mod illustrated_cast;
+mod illustrated_inspector;
 mod illustrated_room;
 mod illustrated_stage;
 pub mod offscreen;

@@ -17,11 +17,15 @@ painter is the SIBLING crate `pixtuoid-web`. Cross-cutting rules: workspace
 ## Layout
 
 With no arguments, launch the regular illustrated desktop office. The GUI composes
-the original Waterfront architecture, registered desk and walking cels, and a
+role-specific architecture (trading, standard office and Vivian’s single-desk
+gallery), registered desk and walking cels, and a
 floor switcher at native resolution. `floating/illustrated_stage.rs` projects the
 ordinary reducer, cast and floor simulation; `illustrated.rs` draws the frame.
 The fixed native canvas is fitted to the window; resize never changes seats.
-Prev/Next moves between floors and overflow pages. Stage paginates quiet desks
+The vertical elevator moves between floors, and horizontal paging is limited
+to the selected floor. Ambient speech comes from the shared floor simulation.
+The desktop inspector reuses the agent tree and the local Skills/Chats browser.
+Stage paginates quiet desks
 after seven idle coworkers on a page, keeping working, waiting and departing
 coworkers at their assigned seats. This is a presentation rule, not a reducer cap.
 Residents start at their stations; genuine arrivals walk through the door.

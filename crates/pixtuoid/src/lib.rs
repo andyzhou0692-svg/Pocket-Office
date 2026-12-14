@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod floating;
 pub(crate) mod focus;
 pub mod init_pack;
+mod inspection;
 pub mod install;
 pub mod runtime;
 pub mod setup;

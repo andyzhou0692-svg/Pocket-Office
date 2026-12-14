@@ -106,9 +106,15 @@ reason. No partial override set is rendered.
 
 `pocket-office` and `pocket-office floating` open the same illustrated,
 multi-session 200West office. Resizing the window scales the room without
-adding or removing desks. Use **Prev** and **Next** to visit other floors and
-rooms. If more than seven coworkers are idle on one page, the extras appear on
+adding or removing desks. Use **↑/↓** or the on-screen elevator to change floors,
+from trading through the ordinary office to Vivian’s executive gallery. **←/→**
+only changes rooms on the same floor. If more than seven coworkers are idle on one page, the extras appear on
 another page; active and waiting sessions aren't subject to that limit.
+
+Ambient conversations appear above coworkers who meet. **Tab** opens the live
+agent tree. **Shift+S** opens the same local Skills and Chats browser as in the
+terminal; **Esc** returns to the office. Chat history and ambient dialogue are
+separate: opening the browser does not make the coworkers speak.
 
 On first launch, the window shows how to connect your coding tools. Close the
 window, run `pocket-office run` in a terminal and choose the sources to connect.

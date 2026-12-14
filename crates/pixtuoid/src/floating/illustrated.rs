@@ -1,12 +1,17 @@
 //! Native-resolution composition shared by the regular desktop window and its visual proofs.
 use super::illustrated_cast::{self as cast, Action as Pose, Direction};
 use super::illustrated_room::{Room, CANVAS};
-use super::illustrated_stage::{Action, Actor, StageFrame, StagePetKind, State};
+use super::illustrated_stage::{Action, Actor, Nav, StageFrame, StagePetKind, State};
 use crate::aa_text;
 use anyhow::{anyhow, ensure, Result};
 use image::{imageops, Rgb, RgbImage, RgbaImage};
 use pixtuoid_scene::floor::DisplayFloorRole;
 use std::sync::LazyLock;
+
+#[path = "illustrated_dialogue.rs"]
+mod dialogue;
+#[path = "illustrated_morale.rs"]
+mod morale;
 
 const RAIL: u32 = 44;
 pub(super) const SIZE: (u32, u32) = (CANVAS.0, CANVAS.1 + RAIL);
@@ -165,20 +170,20 @@ fn title(label: &str) -> &str {
     label.split_once(" (").map_or(label, |(name, _)| name)
 }
 
-fn badge(bg: &mut RgbImage, actor: &Actor, x: i32, top: i32) {
-    let name = title(&actor.label);
-    const FONT: f32 = 18.;
-    let short: String = name.chars().take(20).collect();
-    let width = aa_text::text_width(&short, FONT);
-    let left = (x - width / 2).clamp(8, (CANVAS.0 as i32 - width - 8).max(8));
-    let y = (top - aa_text::line_height(FONT) - 1).max(2);
-    paint_text(bg, &short, left + 1, y + 1, FONT, INK);
+const BADGE_FONT: f32 = 18.;
+
+fn badge_height() -> i32 {
+    aa_text::line_height(BADGE_FONT) + 1
+}
+
+fn badge(bg: &mut RgbImage, actor: &Actor, short: &str, left: i32, y: i32) {
+    paint_text(bg, short, left + 1, y + 1, BADGE_FONT, INK);
     let ink = match actor.state {
         State::Active => [255, 217, 147],
         State::Waiting => [159, 230, 230],
         _ => PAPER,
     };
-    paint_text(bg, &short, left, y, FONT, ink);
+    paint_text(bg, short, left, y, BADGE_FONT, ink);
 }
 
 pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<RgbImage> {
@@ -219,7 +224,7 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
         }
         let (left, back, clock) = match a.action {
             Action::Walk { left, back } => (left, back, tick.wrapping_add(a.id.raw() % 4096)),
-            _ => (false, false, 0),
+            _ => (dialogue::faces_left(a, &frame.actors, room), false, 0),
         };
         let facing = match (left, back) {
             (true, true) => Direction::UpLeft,
@@ -260,26 +265,52 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             contact: true,
         });
     }
+    morale::add_cast(&mut layers, frame.trading_event)?;
     layers.sort_by_key(|l| l.depth);
     for layer in layers {
         layer.paint(&mut bg);
     }
-    for (a, x, y) in badges {
-        badge(&mut bg, a, x, y);
-    }
+    dialogue::paint(&mut bg, &mut badges);
     let y = CANVAS.1 as i32;
     for x in 0..CANVAS.0 {
         bg.put_pixel(x, CANVAS.1, Rgb(BRASS));
     }
-    paint_text(&mut bg, "‹ Prev", 18, y + 10, 22., BRASS);
+    let elevator_button = |enabled| if enabled { BRASS } else { [116, 126, 128] };
     paint_text(
         &mut bg,
-        "Next ›",
-        SIZE.0 as i32 - NAV_WIDTH + 8,
-        y + 10,
-        22.,
-        BRASS,
+        "↑ Up",
+        14,
+        y + 2,
+        17.,
+        elevator_button(frame.floor + 1 < frame.floors),
     );
+    paint_text(
+        &mut bg,
+        "↓ Down",
+        14,
+        y + (RAIL / 2) as i32,
+        17.,
+        elevator_button(frame.floor > 0),
+    );
+    if frame.pages > 1 {
+        let x = SIZE.0 as i32 - NAV_WIDTH;
+        paint_text(
+            &mut bg,
+            "‹",
+            x + 16,
+            y + 4,
+            28.,
+            elevator_button(frame.page > 0),
+        );
+        paint_text(
+            &mut bg,
+            "›",
+            x + NAV_WIDTH / 2 + 16,
+            y + 4,
+            28.,
+            elevator_button(frame.page + 1 < frame.pages),
+        );
+    }
     if first_run {
         let x = (SIZE.0 as i32 - aa_text::text_width(SETUP_HINT, SETUP_FONT)) / 2;
         paint_text(&mut bg, SETUP_HINT, x, y + 11, SETUP_FONT, PAPER);
@@ -297,15 +328,18 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
         frame.floors,
         extra
     );
-    paint_text(&mut bg, &nav, NAV_WIDTH + 12, y + 10, 20., PAPER);
-    let message = frame.actors.iter().find_map(|a| {
-        a.speech
-            .as_ref()
-            .map(|s| format!("{}: {s}", title(&a.label)))
-    });
+    paint_text(&mut bg, &nav, NAV_WIDTH + 12, y + 2, 20., PAPER);
+    paint_text(
+        &mut bg,
+        "Tab agents · Shift+S chats",
+        NAV_WIDTH + 12,
+        y + (RAIL / 2) as i32,
+        16.,
+        [176, 190, 190],
+    );
     let live = frame.actors.iter().filter(|a| !a.resident).count();
     let residents = frame.actors.len() - live;
-    let status = message.unwrap_or_else(|| {
+    let status = {
         let pet = frame
             .pets
             .first()
@@ -315,7 +349,7 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             "{live} live  ·  {residents} resident{}{pet}",
             if residents == 1 { "" } else { "s" }
         )
-    });
+    };
     let space = SIZE.0 as i32 - NAV_WIDTH * 2 - aa_text::text_width(&nav, 20.) - 62;
     let mut short = String::new();
     for c in status.chars().take(96) {
@@ -341,7 +375,7 @@ pub(super) fn viewport(w: u32, h: u32) -> (u32, u32, u32, u32) {
     ((w - vw) / 2, (h - vh) / 2, vw, vh)
 }
 
-pub(super) fn nav_at(w: u32, h: u32, x: f64, y: f64) -> Option<bool> {
+pub(super) fn nav_at(w: u32, h: u32, x: f64, y: f64) -> Option<Nav> {
     let (l, t, vw, vh) = viewport(w, h);
     if vw == 0 || vh == 0 {
         return None;
@@ -352,9 +386,17 @@ pub(super) fn nav_at(w: u32, h: u32, x: f64, y: f64) -> Option<bool> {
         return None;
     }
     if (0.0..f64::from(NAV_WIDTH)).contains(&nx) {
-        Some(false)
+        Some(if ny < f64::from(CANVAS.1 + RAIL / 2) {
+            Nav::Up
+        } else {
+            Nav::Down
+        })
     } else if (f64::from(SIZE.0) - f64::from(NAV_WIDTH)..f64::from(SIZE.0)).contains(&nx) {
-        Some(true)
+        Some(if nx < f64::from(SIZE.0) - f64::from(NAV_WIDTH / 2) {
+            Nav::PrevRoom
+        } else {
+            Nav::NextRoom
+        })
     } else {
         None
     }
@@ -425,6 +467,7 @@ mod tests {
             .collect();
         StageFrame {
             role,
+            trading_event: pixtuoid_scene::pixel_painter::TradingEventPhase::Inactive,
             floor,
             floors: 3,
             page: 0,
@@ -507,8 +550,10 @@ mod tests {
     #[test]
     fn letterboxing_never_crops_the_controls_or_treats_matte_as_a_button() {
         assert_eq!(viewport(SIZE.0, SIZE.1), (0, 0, SIZE.0, SIZE.1));
-        assert_eq!(nav_at(1200, 764, 56., 745.), Some(false));
-        assert_eq!(nav_at(1200, 764, 1142., 745.), Some(true));
+        assert_eq!(nav_at(1200, 764, 56., 730.), Some(Nav::Up));
+        assert_eq!(nav_at(1200, 764, 56., 750.), Some(Nav::Down));
+        assert_eq!(nav_at(1200, 764, 1060., 745.), Some(Nav::PrevRoom));
+        assert_eq!(nav_at(1200, 764, 1142., 745.), Some(Nav::NextRoom));
         assert_eq!(nav_at(1200, 764, 1161., 745.), None);
         assert_eq!(nav_at(1200, 764, 1142., 700.), None);
         assert_eq!(nav_at(0, 0, 0., 0.), None);

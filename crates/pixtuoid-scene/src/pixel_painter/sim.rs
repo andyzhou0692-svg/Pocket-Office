@@ -93,6 +93,8 @@ pub struct CharacterPlacement {
     pub glow: CharacterGlow,
     pub sleep_z_seed: Option<u64>,
     pub waiting_bubble: bool,
+    /// The engine's emitted line on this tick, for painters with their own coordinates.
+    pub speech: Option<&'static str>,
     pub walking_dust_frame: Option<usize>,
     pub(crate) habit: crate::habits::CharacterHabit,
 }
@@ -272,7 +274,7 @@ pub(crate) fn sim_step_with_behavior(
         })
         .collect();
 
-    let (characters, waypoint_visitors, new_coffee_carriers) =
+    let (mut characters, waypoint_visitors, new_coffee_carriers) =
         resolve_characters(&agents, &poses, layout, pack, coffee, now, behavior);
 
     let chitchat_bubbles = chitchat::update_and_collect_with_behavior(
@@ -281,6 +283,14 @@ pub(crate) fn sim_step_with_behavior(
         &waypoint_visitors,
         now,
         behavior,
+        |speaker, text| {
+            if let Some(placement) = characters
+                .iter_mut()
+                .find(|p| agents[p.agent_idx].agent_id == speaker)
+            {
+                placement.speech = Some(text);
+            }
+        },
     );
 
     SimFrame {
@@ -363,6 +373,7 @@ fn resolve_characters(
                 glow,
                 sleep_z_seed,
                 waiting_bubble: false,
+                speech: None,
                 walking_dust_frame: None,
                 habit: crate::habits::CharacterHabit::None,
             }
@@ -414,6 +425,7 @@ fn resolve_characters(
                     glow: CharacterGlow::None,
                     sleep_z_seed: None,
                     waiting_bubble: is_waiting,
+                    speech: None,
                     walking_dust_frame: None,
                     habit: crate::habits::CharacterHabit::None,
                 });
@@ -515,6 +527,7 @@ fn resolve_characters(
                         glow: CharacterGlow::None,
                         sleep_z_seed: None,
                         waiting_bubble: false,
+                        speech: None,
                         walking_dust_frame: None,
                         habit: crate::habits::CharacterHabit::None,
                     });
@@ -536,6 +549,7 @@ fn resolve_characters(
                     sleep_z_seed: None,
                     waiting_bubble: false,
                     walking_dust_frame: None,
+                    speech: None,
                     habit: crate::habits::CharacterHabit::None,
                 });
             }
@@ -605,6 +619,7 @@ fn resolve_characters(
                     sleep_z_seed: None,
                     waiting_bubble: false,
                     walking_dust_frame: Some(frame),
+                    speech: None,
                     habit: crate::habits::CharacterHabit::None,
                 });
             }

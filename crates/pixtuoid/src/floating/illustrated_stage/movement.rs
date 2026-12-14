@@ -67,6 +67,27 @@ fn crosslane(room: Room) -> i32 {
 fn to_cross(room: Room, p: Pt) -> Vec<Pt> {
     let stations = room.stations();
     let middle = crosslane(room);
+    if room == Room::Vivian && p == room.landmarks().door {
+        // Between the library and the bar, only this narrow strip of marble
+        // connects the elevator to the gallery's central aisle.
+        const LIBRARY_FRONT: i32 = 448;
+        let aisle = room.landmarks().pantry.x;
+        return vec![
+            p,
+            Pt {
+                x: p.x,
+                y: LIBRARY_FRONT,
+            },
+            Pt {
+                x: aisle,
+                y: LIBRARY_FRONT,
+            },
+            Pt {
+                x: aisle,
+                y: middle,
+            },
+        ];
+    }
     let mut points = vec![p];
     let first = stations[0];
     let right = stations
@@ -190,6 +211,7 @@ pub(super) fn walk(
     id: AgentId,
     room: Room,
     home: Pt,
+    venue_spot: Option<Pt>,
     state: State,
     motion: Option<&MotionState>,
     from: Point,
@@ -199,7 +221,7 @@ pub(super) fn walk(
     let door = room.landmarks().door;
     let dest = motion
         .map(|m| match m.wander.target.kind {
-            WanderKind::Named { kind, .. } => landmark(room, kind),
+            WanderKind::Named { kind, .. } => venue_spot.unwrap_or_else(|| landmark(room, kind)),
             WanderKind::Aimless => amble(room, m.wander.target.dest),
         })
         .unwrap_or(home);
@@ -257,6 +279,16 @@ mod tests {
                     assert_eq!(position(&points, 1.).0, station.feet());
                     for step in 0..=100 {
                         let (p, _) = position(&points, f64::from(step) / 100.);
+                        if room == Room::Vivian {
+                            assert!(
+                                !(p.x > 228 && p.x < 793 && p.y > 502 && p.y < 645),
+                                "{p:?} crossed the executive board table"
+                            );
+                            assert!(
+                                !(p.x > 946 && p.y > 458 && p.y < 604),
+                                "{p:?} crossed the executive bar"
+                            );
+                        }
                         for obstacle in room.stations() {
                             assert!(
                                 !(p.x > obstacle.left

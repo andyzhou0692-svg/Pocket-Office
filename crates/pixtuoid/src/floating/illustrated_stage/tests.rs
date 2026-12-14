@@ -84,7 +84,9 @@ fn mixed_real_sessions_remain_reachable_even_over_the_idle_cast_cap() {
             }
         }
         saw_standard |= matches!(frame.role, DisplayFloorRole::Standard { .. });
-        stage.navigate(true);
+        if stage.navigate(Nav::NextRoom).is_none() {
+            stage.navigate(Nav::Up);
+        }
     }
     assert_eq!(seen.len(), ids.len());
     assert!(saw_waiting && saw_vivian && saw_standard);
@@ -109,7 +111,7 @@ fn eighth_idle_keeps_the_same_desk_on_a_reachable_overflow_page() {
         .actors
         .iter()
         .all(|a| a.state == State::Idle && !a.resident));
-    stage.navigate(true);
+    stage.navigate(Nav::NextRoom);
     let second = stage.frame(&scene, now(), theme);
     assert_eq!(second.role, DisplayFloorRole::Trading);
     assert_eq!(second.page, 1);
@@ -140,6 +142,77 @@ fn eighth_idle_keeps_the_same_desk_on_a_reachable_overflow_page() {
 }
 
 #[test]
+fn trading_morale_uses_the_world_clock_at_the_target_only_on_the_trading_floor() {
+    use super::super::illustrated;
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let mut stage = stage();
+    let scene = SceneState::uniform(16);
+    let render = |stage: &mut Stage, millis| {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+        let mut f = stage.frame(&scene, t, theme);
+        f.actors.clear();
+        f.pets.clear();
+        illustrated::render(&f, 0, false).unwrap()
+    };
+    let off = render(&mut stage, 20_000);
+    let impact = render(&mut stage, 5_500);
+    let hits = (324..367)
+        .flat_map(|y| (1040..1080).map(move |x| (x, y)))
+        .filter(|&(x, y)| impact.get_pixel(x, y) != off.get_pixel(x, y))
+        .count();
+    assert!(hits > 30, "impact never reached the illustrated bullseye");
+    assert!(
+        impact != render(&mut stage, 3_500),
+        "the flight must travel"
+    );
+    assert!(
+        impact == render(&mut stage, 305_500),
+        "actual five-minute recurrence"
+    );
+    if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+        impact
+            .save(std::path::PathBuf::from(dir).join("trading-event.png"))
+            .unwrap();
+    }
+    for _ in 0..2 {
+        stage.navigate(Nav::Up).unwrap();
+        assert!(
+            render(&mut stage, 5_500) == render(&mut stage, 20_000),
+            "only the trading floor hosts the event"
+        );
+    }
+}
+
+#[test]
+fn elevator_stops_at_both_ends_and_does_not_treat_a_room_as_a_floor() {
+    let mut scene = SceneState::uniform(16);
+    let mut reducer = Reducer::new();
+    for i in 0..Room::Trading.stations().len() {
+        real(&mut scene, &mut reducer, "codex", &format!("floor-{i}"));
+    }
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let mut stage = stage();
+    let first = stage.frame(&scene, now(), theme);
+    assert_eq!((first.floor, first.page, first.pages), (0, 0, 2));
+    assert!(stage.navigate(Nav::Down).is_none());
+    assert!(stage.navigate(Nav::PrevRoom).is_none());
+    assert_eq!(stage.navigate(Nav::NextRoom), Some((0, 0)));
+    assert!(stage.navigate(Nav::NextRoom).is_none());
+    assert_eq!(stage.navigate(Nav::Up), Some((0, 1)));
+    assert_eq!(stage.frame(&scene, now(), theme).floor, 1);
+    stage.navigate(Nav::Up);
+    assert_eq!(
+        stage.frame(&scene, now(), theme).role,
+        DisplayFloorRole::Vivian
+    );
+    assert!(stage.navigate(Nav::Up).is_none());
+    stage.navigate(Nav::Down);
+    stage.navigate(Nav::Down);
+    let ground = stage.frame(&scene, now(), theme);
+    assert_eq!((ground.floor, ground.page), (0, 0));
+}
+
+#[test]
 fn collapsing_a_later_overflow_keeps_the_view_with_its_own_desk_block() {
     let chairs = Room::Trading.stations().len();
     let mut scene = SceneState::uniform(2 * chairs);
@@ -153,7 +226,7 @@ fn collapsing_a_later_overflow_keeps_the_view_with_its_own_desk_block() {
     let first = stage.frame(&scene, now(), theme);
     assert_eq!(first.pages, 4);
     for _ in 1..first.pages {
-        stage.navigate(true);
+        stage.navigate(Nav::NextRoom);
     }
     let overflow = stage.frame(&scene, now(), theme);
     assert_eq!(
@@ -238,12 +311,59 @@ fn background_residents_are_labeled_and_never_report_tool_activity() {
         .all(|a| a.resident && a.state == State::Idle));
     assert!(frame.pets.iter().any(|p| p.kind == StagePetKind::Cat));
     assert!(!frame.pets.iter().any(|p| p.kind == StagePetKind::Lobster));
-    stage.navigate(false);
+    stage.navigate(Nav::Up);
+    stage.navigate(Nav::Up);
     let executive = stage.frame(&scene, now(), &pixtuoid_scene::theme::GOLDMAN);
     assert_eq!(executive.role, DisplayFloorRole::Vivian);
     assert_eq!(executive.actors.len(), 1);
     assert!(executive.actors[0].resident);
     assert_eq!(executive.actors[0].state, State::Idle);
+}
+
+#[test]
+fn ambient_dialogue_appears_above_its_speaker_with_the_office_theme() {
+    use super::super::illustrated_room::CANVAS;
+    let mut stage = stage();
+    let scene = SceneState::uniform(16);
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    // Observe the normal resident walk cycle until a pair really meets.
+    for seconds in 0..900 {
+        let mut frame = stage.frame(&scene, now() + Duration::from_secs(seconds), theme);
+        let Some(speaker) = frame.actors.iter().find(|a| a.speech.is_some()) else {
+            continue;
+        };
+        let text = speaker.speech.unwrap();
+        assert!(
+            !pixtuoid_scene::chitchat::CHITCHAT_LINES.contains(&text),
+            "{text}"
+        );
+        assert!(frame
+            .actors
+            .iter()
+            .all(|other| other.id == speaker.id || other.at != speaker.at));
+        let painted = super::super::illustrated::render(&frame, 0, false).unwrap();
+        let (x, y) = (speaker.at.x as u32, speaker.at.y as u32);
+        for actor in &mut frame.actors {
+            actor.speech = None;
+        }
+        let silent = super::super::illustrated::render(&frame, 0, false).unwrap();
+        let canopy = (0..y).any(|row| silent.get_pixel(x, row) != painted.get_pixel(x, row));
+        assert!(canopy, "speech must be painted above the speaker");
+        assert_eq!(
+            image::imageops::crop_imm(&painted, 0, CANVAS.1, CANVAS.0, painted.height() - CANVAS.1)
+                .to_image(),
+            image::imageops::crop_imm(&silent, 0, CANVAS.1, CANVAS.0, silent.height() - CANVAS.1)
+                .to_image(),
+            "a conversation must not replace the status or controls"
+        );
+        if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+            painted
+                .save(std::path::PathBuf::from(dir).join("office-dialogue.png"))
+                .unwrap();
+        }
+        return;
+    }
+    panic!("the office had no social encounter during the observed period");
 }
 
 #[test]
@@ -445,7 +565,8 @@ fn unconfirmed_named_history_does_not_manufacture_a_working_vivian() {
     scene.agents.get_mut(&id).unwrap().label = "Vivian".into();
     assert!(!scene.is_live_generation(id, t));
     stage.frame(&scene, now(), &pixtuoid_scene::theme::GOLDMAN);
-    stage.navigate(false);
+    stage.navigate(Nav::Up);
+    stage.navigate(Nav::Up);
     let executive = stage.frame(&scene, now(), &pixtuoid_scene::theme::GOLDMAN);
     let a = &executive.actors[0];
     assert!(a.resident);

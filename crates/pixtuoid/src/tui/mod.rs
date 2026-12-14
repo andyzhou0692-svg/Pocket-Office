@@ -1,8 +1,8 @@
 pub mod connection;
-pub mod dashboard;
+pub use crate::inspection::dashboard;
 pub mod hit_test;
 pub mod renderer;
-mod skill_monitor;
+use crate::inspection::monitor::{show_from, StartTab};
 pub mod tui_renderer;
 mod ui_state;
 pub mod welcome;
@@ -615,7 +615,7 @@ pub(crate) async fn run_tui(session: TuiSession) -> Result<()> {
     // effects (see ui_state.rs).
     let mut ui = ui_state::UiState::new(theme, onboarding_ui, version_popup, socket_path, log_path);
     if std::env::var_os("POCKET_OFFICE_OPEN_SKILLS").is_some() {
-        skill_monitor::show(&mut renderer.terminal)?;
+        show_from(&mut renderer.terminal, StartTab::Skills)?;
     }
     let mut last_layout_sig: Option<(u16, u16)> = None;
 
@@ -755,7 +755,9 @@ pub(crate) async fn run_tui(session: TuiSession) -> Result<()> {
                                 renderer.set_debug_walkable(!on);
                             }
                             KeyAction::ToggleDashboard => ui.toggle_dashboard(&snapshot),
-                            KeyAction::SkillMonitor => skill_monitor::show(&mut renderer.terminal)?,
+                            KeyAction::SkillMonitor => {
+                                show_from(&mut renderer.terminal, StartTab::Skills)?
+                            }
                             KeyAction::DashboardClose => ui.close_dashboard(),
                             KeyAction::DashboardUp => ui.dashboard_move(&snapshot, -1),
                             KeyAction::DashboardDown => ui.dashboard_move(&snapshot, 1),

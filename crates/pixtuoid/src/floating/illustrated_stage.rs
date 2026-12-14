@@ -9,6 +9,7 @@ use pixtuoid_scene::floor::{
     display_floor_count, display_floor_role, num_floors, project_display_floor_scene,
     DisplayFloorRole, FloorMeta, FloorSession,
 };
+use pixtuoid_scene::motion::{MotionState, WanderKind, WanderPhase};
 use pixtuoid_scene::pet::{select_pet_for_floor, Pet, PetKind};
 use pixtuoid_scene::{pose::Pose, theme::Theme};
 use std::collections::{BTreeMap, HashMap};
@@ -47,7 +48,7 @@ pub(super) struct Actor {
     pub action: Action,
     pub state: State,
     pub resident: bool,
-    pub speech: Option<String>,
+    pub speech: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +67,7 @@ pub(super) struct StagePet {
 
 pub(super) struct StageFrame {
     pub role: DisplayFloorRole,
+    pub trading_event: pixtuoid_scene::pixel_painter::TradingEventPhase,
     pub floor: usize,
     pub floors: usize,
     pub page: usize,
@@ -97,10 +99,86 @@ fn room(role: DisplayFloorRole) -> Room {
     }
 }
 type Key = (Floor, usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Nav {
+    Up,
+    Down,
+    PrevRoom,
+    NextRoom,
+}
+
+impl Nav {
+    pub(super) fn is_floor(self) -> bool {
+        matches!(self, Self::Up | Self::Down)
+    }
+}
+
 #[derive(Default)]
 struct PageEngine {
     sim: FloorSession,
     routes: HashMap<AgentId, movement::Leg>,
+    // Preserve each visitor's position from walk-out through return; a new arrival
+    // must not push a speaker sideways in the middle of a line.
+    visits: HashMap<AgentId, (Pt, Pt)>,
+}
+
+fn destination(room: Room, motion: &MotionState) -> Option<Pt> {
+    match motion.wander.target.kind {
+        WanderKind::Named { kind, .. } if motion.wander.phase != WanderPhase::Seated => {
+            Some(movement::landmark(room, kind))
+        }
+        _ => None,
+    }
+}
+
+fn visiting_spot(room: Room, base: Pt, occupied: &HashMap<AgentId, (Pt, Pt)>) -> Pt {
+    // One shoulder-width of clearance, also in the angled second row of a group.
+    const SHOULDERS: i32 = 60;
+    const ANKLES: i32 = 14;
+    let can_stand = |p: Pt| {
+        let (w, h) = super::illustrated_room::CANVAS;
+        (SHOULDERS / 2..w as i32 - SHOULDERS / 2).contains(&p.x)
+            && (room.landmarks().door.y.min(base.y)..h as i32 - ANKLES).contains(&p.y)
+            && !room.stations().iter().any(|s| {
+                (s.left - ANKLES..s.left + s.width as i32 + ANKLES).contains(&p.x)
+                    && (s.top..s.feet().y + ANKLES).contains(&p.y)
+            })
+            && !occupied
+                .values()
+                .any(|(_, q)| (p.x - q.x).pow(2) + (p.y - q.y).pow(2) < SHOULDERS.pow(2))
+    };
+    if !occupied.values().any(|(_, spot)| *spot == base) {
+        return base;
+    }
+    // Most painted break fixtures stand against a side wall; put the next
+    // guest toward the open carpet, not on the counter behind this stop.
+    let inward = if base.x < super::illustrated_room::CANVAS.0 as i32 / 2 {
+        1
+    } else {
+        -1
+    };
+    for ring in 1..=room.stations().len() as i32 {
+        for (dx, dy) in [
+            (inward, 0),
+            (inward, 1),
+            (0, 1),
+            (inward, -1),
+            (0, -1),
+            (-inward, 0),
+            (-inward, 1),
+            (-inward, -1),
+        ] {
+            let spot = Pt {
+                x: base.x + dx * SHOULDERS * ring,
+                y: base.y + dy * SHOULDERS * ring,
+            };
+            if can_stand(spot) {
+                return spot;
+            }
+        }
+    }
+    base
 }
 
 pub(super) struct Stage {
@@ -109,7 +187,7 @@ pub(super) struct Stage {
     pack: Pack,
     pets: Vec<Pet>,
     engines: BTreeMap<Key, PageEngine>,
-    views: Vec<Key>,
+    views: Vec<(Key, usize)>,
     current: Key,
 }
 
@@ -126,16 +204,22 @@ impl Stage {
         }
     }
 
-    pub(super) fn navigate(&mut self, forward: bool) {
-        let Some(i) = self.views.iter().position(|k| *k == self.current) else {
-            return;
+    pub(super) fn navigate(&mut self, nav: Nav) -> Option<(usize, usize)> {
+        let i = self.views.iter().position(|&(k, _)| k == self.current)?;
+        let floor = self.views[i].1;
+        let first_on = |level| self.views.iter().position(|&(_, f)| f == level);
+        let to = match nav {
+            Nav::Up => first_on(floor + 1)?,
+            Nav::Down => first_on(floor.checked_sub(1)?)?,
+            Nav::NextRoom => self
+                .views
+                .get(i + 1)
+                .filter(|(_, f)| *f == floor)
+                .map(|_| i + 1)?,
+            Nav::PrevRoom => i.checked_sub(1).filter(|&n| self.views[n].1 == floor)?,
         };
-        let n = self.views.len();
-        self.current = self.views[if forward {
-            (i + 1) % n
-        } else {
-            (i + n - 1) % n
-        }];
+        self.current = self.views[to].0;
+        Some((floor, self.views[to].1))
     }
 
     pub(super) fn frame(&mut self, raw: &SceneState, now: SystemTime, theme: &Theme) -> StageFrame {
@@ -237,7 +321,7 @@ impl Stage {
                 );
             }
         }
-        self.views = pages.keys().copied().collect();
+        self.views = pages.iter().map(|(&key, p)| (key, p.0)).collect();
         if !pages.contains_key(&self.current) {
             // A collapsed overflow's desks return to the preceding room on
             // this floor, not necessarily its first room.
@@ -246,7 +330,7 @@ impl Stage {
                 .range((floor, 0)..=self.current)
                 .next_back()
                 .or_else(|| pages.range(self.current..=(floor, usize::MAX)).next())
-                .map_or(self.views[0], |(&key, _)| key);
+                .map_or(self.views[0].0, |(&key, _)| key);
         }
         self.engines.retain(|k, _| pages.contains_key(k));
         let (floor, role, page, count, scene) = &pages[&self.current];
@@ -273,13 +357,11 @@ impl Stage {
                 .observe_with_theme(scene, &self.pack, ENGINE_SIZE, sim_meta, now, theme);
         let mut actors = Vec::new();
         if let Some(sim) = sim {
-            let speech: HashMap<_, _> = engine
-                .sim
-                .office
-                .chitchat
-                .values()
-                .filter_map(|chat| chat.current_bubble(now))
-                .collect();
+            let motions = &engine.sim.floor.ctx.motion;
+            engine.visits.retain(|id, (base, _)| {
+                scene.agents.contains_key(id)
+                    && motions.get(id).and_then(|m| destination(room, m)) == Some(*base)
+            });
             for slot in &sim.agents {
                 let id = slot.agent_id;
                 let desk = slot.desk_index.0;
@@ -307,6 +389,16 @@ impl Stage {
                     .characters
                     .iter()
                     .find(|p| sim.agents[p.agent_idx].agent_id == id);
+                let motion = motions.get(&id);
+                let venue_spot = motion.and_then(|m| destination(room, m)).map(|base| {
+                    if let Some((_, spot)) = engine.visits.get(&id) {
+                        *spot
+                    } else {
+                        let spot = visiting_spot(room, base, &engine.visits);
+                        engine.visits.insert(id, (base, spot));
+                        spot
+                    }
+                });
                 let (at, action) = if let Some(Pose::Walking {
                     from, to, t_x1000, ..
                 }) = pose
@@ -316,8 +408,9 @@ impl Stage {
                         id,
                         room,
                         home,
+                        venue_spot,
                         state,
-                        engine.sim.floor.ctx.motion.get(&id),
+                        motion,
                         from,
                         to,
                         t_x1000,
@@ -326,7 +419,7 @@ impl Stage {
                     engine.routes.remove(&id);
                     match pose {
                         Some(Pose::AtWaypoint { kind, .. }) => (
-                            movement::landmark(room, kind),
+                            venue_spot.unwrap_or_else(|| movement::landmark(room, kind)),
                             if kind == pixtuoid_scene::layout::WaypointKind::Pantry {
                                 Action::Coffee
                             } else {
@@ -360,13 +453,18 @@ impl Stage {
                     action,
                     state,
                     resident,
-                    speech: speech.get(&id).map(|s| (*s).to_owned()),
+                    speech: resolved.and_then(|p| p.speech),
                 });
             }
         }
         actors.sort_by_key(|a| (a.at.y, a.id));
         StageFrame {
             role: *role,
+            trading_event: if *role == DisplayFloorRole::Trading && *page == 0 {
+                pixtuoid_scene::pixel_painter::trading_event_phase(now)
+            } else {
+                pixtuoid_scene::pixel_painter::TradingEventPhase::Inactive
+            },
             floor: *floor,
             floors: nf,
             page: *page,

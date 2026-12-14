@@ -2,7 +2,9 @@
 
 Inputs: the pre-furnishing waterfront-studio.png and waterfront-props.png from
 the approved studio art, and the isolated, transparent market display artwork.
-The Rust runtime needs only the resulting two compact PNGs, never this script.
+The regular office floor uses fitout.png. The market overlay is the earlier
+trading-room study; the live trading floor and executive gallery now use their
+own full room paintings, with workstations placed by the renderer.
 """
 import argparse
 from pathlib import Path

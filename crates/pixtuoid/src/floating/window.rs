@@ -21,6 +21,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{ResizeDirection, Window, WindowId, WindowLevel};
 
+use super::illustrated_stage::Nav;
 use super::offscreen::OfficeRenderer;
 use crate::config::{self, FloatingConfig};
 use pixtuoid_scene::floor::{project_display_floor_scene, DisplayFloorRole, FloorMeta};
@@ -37,7 +38,9 @@ pub(crate) enum FloatingEvent {
 /// renderer (owns cross-frame caches), the live scene receiver, and the per-floor desk
 /// capacity atomics it keeps in sync with the rendered office.
 pub(crate) struct FloatingApp {
+    inspector: super::illustrated_inspector::Inspector,
     illustrated: Option<super::illustrated_stage::Stage>,
+    elevator: Option<Elevator>,
     first_run: bool,
     epoch: Instant,
     title: String,
@@ -72,6 +75,45 @@ const ACTIVE_FPS: u64 = 30;
 /// (clock/weather/lightning/day-night/pet) moving without the 30fps cost of the active path.
 const IDLE_AMBIENT_FPS: u64 = 1;
 
+fn nav_key(key: &Key) -> Option<Nav> {
+    match key {
+        Key::Named(NamedKey::ArrowUp | NamedKey::PageUp) => Some(Nav::Up),
+        Key::Named(NamedKey::ArrowDown | NamedKey::PageDown) => Some(Nav::Down),
+        Key::Character(c) if c == "k" => Some(Nav::Up),
+        Key::Character(c) if c == "j" => Some(Nav::Down),
+        Key::Named(NamedKey::ArrowRight) => Some(Nav::NextRoom),
+        Key::Named(NamedKey::ArrowLeft) => Some(Nav::PrevRoom),
+        _ => None,
+    }
+}
+
+struct Elevator {
+    trip: pixtuoid_scene::floor::FloorTransition,
+    departed: image::RgbImage,
+}
+
+impl Elevator {
+    fn paint(&self, into: &mut image::RgbImage, now: SystemTime) {
+        // Both images are native room frames. Move only the room; keep the
+        // destination controls fixed and clickable once the elevator lands.
+        let (w, h) = super::illustrated_room::CANVAS;
+        debug_assert_eq!(self.departed.dimensions(), into.dimensions());
+        let stride = w as usize * 3;
+        let len = stride * h as usize;
+        let advance = (self.trip.t(now) * h as f32).round() as usize * stride;
+        let left = len - advance;
+        let dest = &mut into.as_mut()[..len];
+        let from = &self.departed.as_raw()[..len];
+        if self.trip.to_floor > self.trip.from_floor {
+            dest.copy_within(left..len, 0);
+            dest[advance..].copy_from_slice(&from[..left]);
+        } else {
+            dest.copy_within(..advance, left);
+            dest[..left].copy_from_slice(&from[advance..]);
+        }
+    }
+}
+
 impl FloatingApp {
     #[allow(clippy::too_many_arguments)] // flat construction inputs; bundling adds no clarity
     pub(crate) fn new(
@@ -87,6 +129,7 @@ impl FloatingApp {
         first_run: bool,
     ) -> Self {
         Self {
+            inspector: Default::default(),
             illustrated: (!custom).then(|| {
                 super::illustrated_stage::Stage::new(
                     visual_coworker_names.clone(),
@@ -94,6 +137,7 @@ impl FloatingApp {
                     pack.clone(),
                 )
             }),
+            elevator: None,
             first_run,
             epoch: Instant::now(),
             title: String::new(),
@@ -133,6 +177,37 @@ impl FloatingApp {
         }
     }
 
+    fn navigate(&mut self, nav: Nav) {
+        let now = SystemTime::now();
+        if self.elevator.as_ref().is_some_and(|e| !e.trip.is_done(now)) {
+            return;
+        }
+        let Some(stage) = self.illustrated.as_mut() else {
+            return;
+        };
+        let old = nav
+            .is_floor()
+            .then(|| stage.frame(&self.scene_rx.borrow(), now, self.theme));
+        let Some((from, to)) = stage.navigate(nav) else {
+            return;
+        };
+        self.elevator = old.and_then(|frame| {
+            super::illustrated::render(
+                &frame,
+                self.epoch.elapsed().as_millis() as u64,
+                self.first_run,
+            )
+            .ok()
+            .map(|departed| Elevator {
+                departed,
+                trip: pixtuoid_scene::floor::FloorTransition::new(from, to, now),
+            })
+        });
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Fit the authored rooms to the window, or upscale the smaller custom-pack sprites.
     fn redraw(&mut self) {
         // Clone the Rc to release the `self.window` borrow before touching `self.surface`.
@@ -145,22 +220,45 @@ impl FloatingApp {
             return; // a 0-area window: nothing to draw
         };
         if let Some(stage) = self.illustrated.as_mut() {
-            let frame = stage.frame(&self.scene_rx.borrow(), SystemTime::now(), self.theme);
-            let title = super::illustrated::window_title(&frame, self.first_run);
+            let now = SystemTime::now();
+            let frame = stage.frame(&self.scene_rx.borrow(), now, self.theme);
+            let panel = self.inspector.title();
+            let title = panel.map_or_else(
+                || super::illustrated::window_title(&frame, self.first_run),
+                str::to_owned,
+            );
             if self.title != title {
                 window.set_title(&title);
                 self.title = title;
             }
-            let image = match super::illustrated::render(
-                &frame,
-                self.epoch.elapsed().as_millis() as u64,
-                self.first_run,
-            ) {
-                Ok(img) => img,
-                Err(e) => {
-                    tracing::error!("illustrated office: {e:#}");
-                    return;
+            if self.elevator.as_ref().is_some_and(|e| e.trip.is_done(now)) {
+                self.elevator = None;
+            }
+            let (image, (l, t, w, h)) = if panel.is_some() {
+                (
+                    self.inspector.render(
+                        &self.scene_rx.borrow(),
+                        (win_w, win_h),
+                        window.scale_factor(),
+                    ),
+                    (0, 0, win_w, win_h),
+                )
+            } else {
+                let mut image = match super::illustrated::render(
+                    &frame,
+                    self.epoch.elapsed().as_millis() as u64,
+                    self.first_run,
+                ) {
+                    Ok(img) => img,
+                    Err(e) => {
+                        tracing::error!("illustrated office: {e:#}");
+                        return;
+                    }
+                };
+                if let Some(e) = &self.elevator {
+                    e.paint(&mut image, now);
                 }
+                (image, super::illustrated::viewport(win_w, win_h))
             };
             let Some(surface) = self.surface.as_mut() else {
                 return;
@@ -171,7 +269,6 @@ impl FloatingApp {
             let Ok(mut dst) = surface.buffer_mut() else {
                 return;
             };
-            let (l, t, w, h) = super::illustrated::viewport(win_w, win_h);
             if dst.len() != win_w as usize * win_h as usize {
                 return;
             }
@@ -190,13 +287,12 @@ impl FloatingApp {
                 scaled = image::imageops::resize(&image, w, h, filter);
                 &scaled
             };
-            for (y, row) in img.as_raw().chunks_exact(w as usize * 3).enumerate() {
+            for (y, row) in img.rows().enumerate() {
                 let start = (t as usize + y) * win_w as usize + l as usize;
-                for (out, p) in dst[start..start + w as usize]
-                    .iter_mut()
-                    .zip(row.chunks_exact(3))
+                for (out, &image::Rgb([r, g, b])) in
+                    dst[start..start + w as usize].iter_mut().zip(row)
                 {
-                    *out = u32::from_be_bytes([0, p[0], p[1], p[2]]);
+                    *out = u32::from_be_bytes([0, r, g, b]);
                 }
             }
             window.pre_present_notify();
@@ -417,19 +513,22 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
-                let forward = match event.logical_key {
-                    Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => Some(true),
-                    Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => Some(false),
-                    _ => None,
-                };
-                if let (Some(stage), Some(forward), Some(window)) =
-                    (&mut self.illustrated, forward, &self.window)
+                if self.illustrated.is_some()
+                    && self
+                        .inspector
+                        .key(&event.logical_key, &self.scene_rx.borrow())
                 {
-                    stage.navigate(forward);
-                    window.request_redraw();
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                    return;
+                }
+                if let Some(nav) = nav_key(&event.logical_key) {
+                    self.navigate(nav);
                 }
             }
             WindowEvent::Resized(_) => {
+                self.elevator = None;
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
@@ -440,20 +539,22 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.inspector.title().is_some() {
+                    return;
+                }
                 // Frameless: a left-press drags the window, EXCEPT near the bottom-right
                 // corner, which resizes (the OS takes over until release). Errors are
                 // non-fatal (some platforms refuse outside a real press).
                 if let Some(window) = &self.window {
                     let size = window.inner_size();
-                    if let Some(stage) = &mut self.illustrated {
-                        if let Some(forward) = super::illustrated::nav_at(
+                    if self.illustrated.is_some() {
+                        if let Some(nav) = super::illustrated::nav_at(
                             size.width,
                             size.height,
                             self.cursor.x,
                             self.cursor.y,
                         ) {
-                            stage.navigate(forward);
-                            window.request_redraw();
+                            self.navigate(nav);
                         }
                         return;
                     }
@@ -493,7 +594,9 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 .daemons()
                 .values()
                 .all(|d| d.liveness == DaemonLiveness::Down);
-        let next_tick = if self.illustrated.is_some() {
+        let next_tick = if self.elevator.is_some() {
+            Duration::from_millis(1000 / ACTIVE_FPS)
+        } else if self.illustrated.is_some() {
             // Painted walk cycles use held cels, independent of input event frequency.
             Duration::from_millis(100)
         } else if office_idle {
@@ -503,5 +606,110 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
         };
         drop(scene);
         event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next_tick));
+    }
+}
+
+#[cfg(test)]
+mod elevator_tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+    use pixtuoid_scene::floor::FloorTransition;
+
+    #[test]
+    fn arrows_page_keys_and_vi_keys_match_the_building() {
+        for key in [
+            Key::Named(NamedKey::ArrowUp),
+            Key::Named(NamedKey::PageUp),
+            Key::Character("k".into()),
+        ] {
+            assert_eq!(nav_key(&key), Some(Nav::Up));
+        }
+        for key in [
+            Key::Named(NamedKey::ArrowDown),
+            Key::Named(NamedKey::PageDown),
+            Key::Character("j".into()),
+        ] {
+            assert_eq!(nav_key(&key), Some(Nav::Down));
+        }
+        assert_eq!(
+            nav_key(&Key::Named(NamedKey::ArrowLeft)),
+            Some(Nav::PrevRoom)
+        );
+        assert_eq!(
+            nav_key(&Key::Named(NamedKey::ArrowRight)),
+            Some(Nav::NextRoom)
+        );
+        assert_eq!(nav_key(&Key::Named(NamedKey::Space)), None);
+    }
+
+    #[test]
+    fn upper_room_enters_from_above_and_lower_room_from_below_without_moving_the_rail() {
+        let old = Rgb([42u8, 0, 0]);
+        let new = Rgb([0u8, 42, 0]);
+        let (w, h) = super::super::illustrated::SIZE;
+        let room_h = super::super::illustrated_room::CANVAS.1;
+        let start = SystemTime::UNIX_EPOCH;
+        for (from, to, upper, lower) in [(0, 1, new, old), (1, 0, old, new)] {
+            let mut dest = RgbImage::from_pixel(w, h, new);
+            let e = Elevator {
+                trip: FloorTransition::new(from, to, start),
+                departed: RgbImage::from_pixel(w, h, old),
+            };
+            e.paint(
+                &mut dest,
+                start + Duration::from_millis(e.trip.duration_ms / 2),
+            );
+            assert_eq!(*dest.get_pixel(0, room_h / 4), upper);
+            assert_eq!(*dest.get_pixel(0, 3 * room_h / 4), lower);
+            assert_eq!(*dest.get_pixel(0, room_h), new);
+        }
+    }
+
+    #[test]
+    fn elevator_composes_the_actual_stage_without_scrolling_its_controls() {
+        use super::super::{illustrated, illustrated_stage::Stage};
+        let scene = SceneState::uniform(16);
+        let pack = pixtuoid_scene::embedded_pack::load_sprite_pack(None).unwrap();
+        let mut stage = Stage::new(BTreeMap::new(), Vec::new(), pack);
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let observe = |stage: &mut Stage| {
+            illustrated::render(
+                &stage.frame(&scene, start, &pixtuoid_scene::theme::GOLDMAN),
+                0,
+                false,
+            )
+            .unwrap()
+        };
+        let _ = observe(&mut stage);
+        stage.navigate(Nav::Up).unwrap();
+        let standard = observe(&mut stage);
+        let (from, to) = stage.navigate(Nav::Up).unwrap();
+        let executive = observe(&mut stage);
+        let e = Elevator {
+            trip: FloorTransition::new(from, to, start),
+            departed: standard,
+        };
+        let mut midpoint = executive.clone();
+        e.paint(
+            &mut midpoint,
+            start + Duration::from_millis(e.trip.duration_ms / 2),
+        );
+        let (w, h) = super::super::illustrated_room::CANVAS;
+        let x = w / 3;
+        assert_eq!(
+            midpoint.get_pixel(x, h / 4),
+            executive.get_pixel(x, 3 * h / 4)
+        );
+        assert_eq!(
+            midpoint.get_pixel(x, 3 * h / 4),
+            e.departed.get_pixel(x, h / 4)
+        );
+        let rail = (w * h * 3) as usize;
+        assert_eq!(midpoint.as_raw()[rail..], executive.as_raw()[rail..]);
+        if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+            midpoint
+                .save(std::path::PathBuf::from(dir).join("office-elevator.png"))
+                .unwrap();
+        }
     }
 }

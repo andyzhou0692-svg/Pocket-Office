@@ -37,11 +37,13 @@ const SHADOW: Rgb = Rgb {
     b: 40,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TradingEventPhase {
+/// Wall-clock choreography shared by the stock and illustrated trading floors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TradingEventPhase {
     Inactive,
     Gathering,
-    Flight,
+    /// Fraction of the way from takeoff to the target.
+    Flight(f32),
     Impact,
     Bow,
     Dispersal,
@@ -51,11 +53,13 @@ fn cycle_ms(now: SystemTime) -> u64 {
     super::epoch_ms(now) % CYCLE_MS
 }
 
-pub(super) fn trading_event_phase(now: SystemTime) -> TradingEventPhase {
+pub fn trading_event_phase(now: SystemTime) -> TradingEventPhase {
     match cycle_ms(now) {
         elapsed if elapsed >= EVENT_MS => TradingEventPhase::Inactive,
         elapsed if elapsed < GATHERING_END_MS => TradingEventPhase::Gathering,
-        elapsed if elapsed < FLIGHT_END_MS => TradingEventPhase::Flight,
+        elapsed if elapsed < FLIGHT_END_MS => TradingEventPhase::Flight(
+            (elapsed - GATHERING_END_MS) as f32 / (FLIGHT_END_MS - GATHERING_END_MS) as f32,
+        ),
         elapsed if elapsed < IMPACT_END_MS => TradingEventPhase::Impact,
         elapsed if elapsed < BOW_END_MS => TradingEventPhase::Bow,
         _ => TradingEventPhase::Dispersal,
@@ -130,9 +134,7 @@ pub(super) fn paint_trading_event(buf: &mut RgbBuffer, layout: &Layout, now: Sys
     paint_crowd(buf, phase == TradingEventPhase::Dispersal);
     match phase {
         TradingEventPhase::Gathering => paint_performer(buf, 69, 48, false),
-        TradingEventPhase::Flight => {
-            let t = (cycle_ms(now) - GATHERING_END_MS) as f32
-                / (FLIGHT_END_MS - GATHERING_END_MS) as f32;
+        TradingEventPhase::Flight(t) => {
             let start_x = 57.0;
             let end_x = target.x as f32 - 18.0;
             let x = start_x + (end_x - start_x) * t;
@@ -162,7 +164,10 @@ mod tests {
     #[test]
     fn event_cycle_has_the_approved_six_phases() {
         assert_eq!(trading_event_phase(at(0)), TradingEventPhase::Gathering);
-        assert_eq!(trading_event_phase(at(2_500)), TradingEventPhase::Flight);
+        assert_eq!(
+            trading_event_phase(at(3_500)),
+            TradingEventPhase::Flight(0.5)
+        );
         assert_eq!(trading_event_phase(at(5_500)), TradingEventPhase::Impact);
         assert_eq!(trading_event_phase(at(7_500)), TradingEventPhase::Bow);
         assert_eq!(

@@ -1,4 +1,4 @@
-//! Read-only skills panel. The office and the standalone dashboard share one local collector.
+//! Existing read-only Skill Monitor, shared by the terminal and desktop panels.
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::mpsc;
@@ -321,16 +321,27 @@ impl Panel {
             Constraint::Length(2),
         ])
         .split(f.area());
-        let title = format!(
-            "  POCKET OFFICE   /   Skill dashboard     ·     {}",
-            PERIODS[self.period].1
-        );
+        let compact = f.area().width < 54;
+        let title = if compact {
+            format!("  POCKET OFFICE / {}", TABS[self.tab])
+        } else {
+            format!(
+                "  POCKET OFFICE   /   {}     ·     {}",
+                TABS[self.tab], PERIODS[self.period].1
+            )
+        };
         f.render_widget(Paragraph::new(title).style(accent), chunks[0]);
         let status = self
             .data
             .as_ref()
             .map(|d| format!("  {}   ·   {} PT", d.summary, d.updated))
-            .unwrap_or_else(|| format!("  Loading {}…", PERIODS[self.period].1));
+            .unwrap_or_else(|| {
+                if self.warning.is_empty() {
+                    format!("  Loading {}…", PERIODS[self.period].1)
+                } else {
+                    String::new()
+                }
+            });
         f.render_widget(
             Paragraph::new(if self.warning.is_empty() {
                 status
@@ -352,8 +363,13 @@ impl Panel {
             })
             .collect::<Vec<_>>()
             .join("   ");
+        let tabs = if compact {
+            format!("  ← {} →   ·   {}", TABS[self.tab], PERIODS[self.period].1)
+        } else {
+            format!("  {tabs}")
+        };
         f.render_widget(
-            Paragraph::new(format!("  {tabs}")).style(Style::default().fg(Color::LightYellow)),
+            Paragraph::new(tabs).style(Style::default().fg(Color::LightYellow)),
             chunks[2],
         );
         let rows = self.rows();
@@ -376,7 +392,9 @@ impl Panel {
                 format!(" {} · {} · /{} ", TABS[self.tab], rows.len(), self.query)
             };
             if rows.is_empty() {
-                let msg = if self.data.is_none() {
+                let msg = if self.data.is_none() && !self.warning.is_empty() {
+                    "The local monitor is offline. Press r to retry."
+                } else if self.data.is_none() {
                     "Waiting for the local monitor."
                 } else {
                     "No matching rows in this period."
@@ -416,6 +434,8 @@ impl Panel {
             format!("  Search: {}▌   Enter apply · Esc clear", self.query)
         } else if self.detail {
             "  ↑↓ scroll · Enter or Esc back to list".into()
+        } else if compact {
+            "Esc office · Enter open · ↑↓ row\n←→ tabs · / search · p period".into()
         } else if TABS[self.tab] == "Chats" {
             "  ←→ tab · ↑↓ row · Enter read chat · / search · p period · r refresh · Esc office"
                 .into()
@@ -443,124 +463,218 @@ impl Panel {
     }
 }
 
-pub(super) fn show<B: Backend>(terminal: &mut Terminal<B>) -> io::Result<()>
+#[derive(Clone, Copy)]
+pub(crate) enum StartTab {
+    Skills,
+    Chats,
+}
+
+// Forget the receiver immediately when leaving a view. A slow in-flight read
+// can finish, but its result cannot reappear or spawn unbounded parallel reads.
+struct Worker<T> {
+    thread: Option<std::thread::JoinHandle<()>>,
+    result: Option<mpsc::Receiver<T>>,
+}
+
+impl<T: Send + 'static> Worker<T> {
+    fn new() -> Self {
+        Self {
+            thread: None,
+            result: None,
+        }
+    }
+    fn start(&mut self, read: impl FnOnce() -> T + Send + 'static) {
+        if self.result.is_some() || self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.result = Some(rx);
+        self.thread = Some(std::thread::spawn(move || {
+            let _ = tx.send(read());
+        }));
+    }
+    fn take(&mut self) -> Option<T> {
+        match self.result.as_ref()?.try_recv() {
+            Ok(reply) => {
+                self.result = None;
+                Some(reply)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.result = None;
+                None
+            }
+        }
+    }
+}
+
+pub(crate) struct Monitor {
+    panel: Panel,
+    refresh_at: Instant,
+    snapshot: Worker<(usize, io::Result<Snapshot>)>,
+    excerpts: Worker<(String, io::Result<Messages>)>,
+}
+
+impl Monitor {
+    #[cfg(test)]
+    pub(crate) fn fixture_chats(snapshot: &str) -> Self {
+        let mut m = Self::new(StartTab::Chats);
+        m.receive_snapshot(0, serde_json::from_str(snapshot).map_err(io::Error::other));
+        assert!(
+            m.panel.data.is_some(),
+            "fixture must satisfy the real monitor schema"
+        );
+        m
+    }
+
+    pub(crate) fn new(start: StartTab) -> Self {
+        let mut me = Self {
+            panel: Panel::default(),
+            refresh_at: Instant::now(),
+            snapshot: Worker::new(),
+            excerpts: Worker::new(),
+        };
+        me.reset(start);
+        me
+    }
+
+    pub(crate) fn reset(&mut self, start: StartTab) {
+        self.panel = Panel {
+            tab: match start {
+                StartTab::Skills => 0,
+                StartTab::Chats => 1,
+            },
+            ..Panel::default()
+        };
+        self.refresh_at = Instant::now();
+        self.snapshot.result = None;
+        self.excerpts.result = None;
+    }
+
+    fn preview_key(&self) -> Option<&str> {
+        self.panel
+            .preview
+            .as_ref()
+            .filter(|p| matches!(p.body, PreviewBody::Loading))
+            .and_then(|p| p.key.as_deref())
+    }
+
+    fn receive_snapshot(&mut self, period: usize, result: io::Result<Snapshot>) {
+        if period != self.panel.period {
+            return;
+        }
+        self.refresh_at = Instant::now() + Duration::from_secs(15);
+        match result {
+            Ok(data) if data.period == PERIODS[period].1 => {
+                self.panel.data = Some(data);
+                self.panel.warning.clear();
+            }
+            _ => {
+                self.panel.warning =
+                    "Live data unavailable. Open the local Skill Monitor launcher.".into()
+            }
+        }
+    }
+
+    pub(crate) fn tick(&mut self) {
+        if let Some((period, result)) = self.snapshot.take() {
+            self.receive_snapshot(period, result);
+        }
+        if Instant::now() >= self.refresh_at {
+            let period = self.panel.period;
+            self.snapshot.start(move || (period, fetch(period)));
+        }
+        if let Some((key, result)) = self.excerpts.take() {
+            self.panel.apply_preview(&key, result);
+        }
+        if let Some(key) = self.preview_key().map(str::to_owned) {
+            self.excerpts.start(move || {
+                let result = fetch_json(
+                    &format!("/api/chat-preview?key={key}"),
+                    Duration::from_secs(12),
+                    2 * 1024 * 1024,
+                );
+                (key, result)
+            });
+        }
+    }
+
+    pub(crate) fn draw(&self, frame: &mut Frame<'_>) {
+        self.panel.draw(frame);
+    }
+
+    pub(crate) fn input(&mut self, key: KeyCode) -> bool {
+        let panel = &mut self.panel;
+        if panel.searching {
+            match key {
+                KeyCode::Esc => {
+                    panel.searching = false;
+                    panel.query.clear();
+                }
+                KeyCode::Enter => panel.searching = false,
+                KeyCode::Backspace => {
+                    panel.query.pop();
+                }
+                KeyCode::Char(c) => panel.query.push(c),
+                _ => {}
+            }
+            panel.reset_selection();
+        } else {
+            match key {
+                KeyCode::Esc | KeyCode::Char('q') if !panel.detail => return false,
+                KeyCode::Esc | KeyCode::Char('q') => panel.close_detail(),
+                KeyCode::Right | KeyCode::Tab => panel.change_tab(1),
+                KeyCode::Left | KeyCode::BackTab => panel.change_tab(-1),
+                KeyCode::Down | KeyCode::Char('j') => panel.move_row(true),
+                KeyCode::Up | KeyCode::Char('k') => panel.move_row(false),
+                KeyCode::Enter if panel.detail => panel.close_detail(),
+                KeyCode::Enter => panel.open_detail(),
+                KeyCode::Char('/') => {
+                    panel.searching = true;
+                    panel.close_detail();
+                }
+                KeyCode::Char('p') => {
+                    panel.period = (panel.period + 1) % PERIODS.len();
+                    panel.reset_selection();
+                    panel.data = None;
+                    panel.warning.clear();
+                    self.refresh_at = Instant::now();
+                }
+                KeyCode::Char('r') => self.refresh_at = Instant::now(),
+                _ => {}
+            }
+        }
+        if panel.preview.is_none() {
+            self.excerpts.result = None;
+        }
+        true
+    }
+}
+
+pub(crate) fn show_from<B: Backend>(terminal: &mut Terminal<B>, tab: StartTab) -> io::Result<()>
 where
     B::Error: Into<io::Error>,
 {
-    let mut panel = Panel::default();
-    let (tx, rx) = mpsc::channel();
-    let (preview_tx, preview_rx) = mpsc::channel::<(String, io::Result<Messages>)>();
-    let mut preview_pending = false;
-    let mut request: Option<usize> = None;
-    let mut refresh_at = Instant::now();
+    let mut monitor = Monitor::new(tab);
     loop {
-        if request.is_none() && Instant::now() >= refresh_at {
-            let period = panel.period;
-            let sender = tx.clone();
-            std::thread::spawn(move || {
-                let _ = sender.send((period, fetch(period)));
-            });
-            request = Some(period);
-        }
-        if let Ok((period, result)) = rx.try_recv() {
-            request = None;
-            if period == panel.period {
-                refresh_at = Instant::now() + Duration::from_secs(15);
-                match result {
-                    Ok(data) if data.period == PERIODS[period].1 => {
-                        panel.data = Some(data);
-                        panel.warning.clear();
-                    }
-                    _ => {
-                        panel.warning =
-                            "Live data unavailable. Open the local Skill Monitor launcher.".into()
-                    }
-                }
-            }
-        }
-        if let Ok((key, result)) = preview_rx.try_recv() {
-            preview_pending = false;
-            panel.apply_preview(&key, result);
-        }
-        if !preview_pending {
-            if let Some(key) = panel
-                .preview
-                .as_ref()
-                .filter(|p| matches!(p.body, PreviewBody::Loading))
-                .and_then(|p| p.key.clone())
-            {
-                preview_pending = true;
-                let sender = preview_tx.clone();
-                std::thread::spawn(move || {
-                    let result = fetch_json(
-                        &format!("/api/chat-preview?key={key}"),
-                        Duration::from_secs(12),
-                        2 * 1024 * 1024,
-                    );
-                    let _ = sender.send((key, result));
-                });
-            }
-        }
-        terminal.draw(|f| panel.draw(f)).map_err(Into::into)?;
+        monitor.tick();
+        terminal.draw(|f| monitor.draw(f)).map_err(Into::into)?;
         if !event::poll(Duration::from_millis(180))? {
             continue;
         }
         match event::read()? {
             Event::Mouse(m) => match m.kind {
-                MouseEventKind::ScrollDown => panel.move_row(true),
-                MouseEventKind::ScrollUp => panel.move_row(false),
+                MouseEventKind::ScrollDown => monitor.panel.move_row(true),
+                MouseEventKind::ScrollUp => monitor.panel.move_row(false),
                 _ => {}
             },
-            Event::Key(k) if k.kind == KeyEventKind::Press => {
-                if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
-                    break;
-                }
-                if panel.searching {
-                    match k.code {
-                        KeyCode::Esc => {
-                            panel.searching = false;
-                            panel.query.clear();
-                        }
-                        KeyCode::Enter => panel.searching = false,
-                        KeyCode::Backspace => {
-                            panel.query.pop();
-                        }
-                        KeyCode::Char(c) => panel.query.push(c),
-                        _ => {}
-                    }
-                    panel.reset_selection();
-                    continue;
-                }
-                match k.code {
-                    KeyCode::Esc | KeyCode::Char('q') if !panel.detail => break,
-                    KeyCode::Esc | KeyCode::Char('q') => {
-                        panel.close_detail();
-                    }
-                    KeyCode::Right | KeyCode::Tab => panel.change_tab(1),
-                    KeyCode::Left | KeyCode::BackTab => panel.change_tab(-1),
-                    KeyCode::Down | KeyCode::Char('j') => panel.move_row(true),
-                    KeyCode::Up | KeyCode::Char('k') => panel.move_row(false),
-                    KeyCode::Enter => {
-                        if panel.detail {
-                            panel.close_detail();
-                        } else {
-                            panel.open_detail();
-                        }
-                    }
-                    KeyCode::Char('/') => {
-                        panel.searching = true;
-                        panel.close_detail();
-                    }
-                    KeyCode::Char('p') => {
-                        panel.period = (panel.period + 1) % PERIODS.len();
-                        panel.reset_selection();
-                        panel.data = None;
-                        panel.warning.clear();
-                        refresh_at = Instant::now();
-                    }
-                    KeyCode::Char('r') => refresh_at = Instant::now(),
-                    _ => {}
-                }
+            Event::Key(k)
+                if k.kind == KeyEventKind::Press
+                    && ((k.modifiers.contains(KeyModifiers::CONTROL)
+                        && k.code == KeyCode::Char('c'))
+                        || !monitor.input(k.code)) =>
+            {
+                break
             }
             _ => {}
         }
@@ -586,6 +700,93 @@ mod tests {
                 },
             ],
         })
+    }
+
+    #[test]
+    fn chats_requests_no_excerpt_until_enter_and_drops_it_on_back() {
+        let mut monitor = Monitor::new(StartTab::Chats);
+        monitor.panel.data = Some(Snapshot {
+            period: PERIODS[0].1.into(),
+            updated: String::new(),
+            summary: String::new(),
+            groups: vec![Group {
+                name: "Chats".into(),
+                rows: vec![Row {
+                    label: "Example".into(),
+                    summary: String::new(),
+                    details: vec![],
+                    chat_key: Some("valid-key".into()),
+                }],
+            }],
+        });
+        assert!(monitor.preview_key().is_none());
+        assert!(monitor.input(KeyCode::Down));
+        assert!(monitor.preview_key().is_none());
+        assert!(monitor.input(KeyCode::Enter));
+        assert_eq!(monitor.preview_key(), Some("valid-key"));
+        monitor.panel.apply_preview("valid-key", messages());
+        assert!(monitor.input(KeyCode::Esc));
+        assert!(monitor.panel.preview.is_none());
+        assert!(!monitor.input(KeyCode::Esc));
+    }
+
+    fn rendered(m: &Monitor) -> String {
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(96, 24)).unwrap();
+        term.draw(|f| m.draw(f)).unwrap();
+        term.backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    #[test]
+    fn chats_offline_is_not_loading_or_an_empty_history() {
+        let mut m = Monitor::new(StartTab::Chats);
+        assert!(rendered(&m).contains("Loading"));
+        m.receive_snapshot(0, Err(io::ErrorKind::ConnectionRefused.into()));
+        let text = rendered(&m);
+        assert!(text.contains("local monitor is offline"));
+        assert!(!text.contains("Loading"));
+        assert!(!text.contains("No matching rows"));
+        m.receive_snapshot(
+            0,
+            Ok(Snapshot {
+                period: PERIODS[0].1.into(),
+                updated: String::new(),
+                summary: String::new(),
+                groups: vec![Group {
+                    name: "Chats".into(),
+                    rows: vec![],
+                }],
+            }),
+        );
+        assert!(rendered(&m).contains("No matching rows"));
+        assert!(!rendered(&m).contains("offline"));
+    }
+
+    #[test]
+    fn closing_drops_private_buffers_and_ignores_pending_work_on_reopen() {
+        let mut m = Monitor::new(StartTab::Chats);
+        m.panel.preview = Some(ChatPreview {
+            title: "Private".into(),
+            key: Some("first".into()),
+            body: PreviewBody::Text("private excerpt".into()),
+        });
+        let (sender, receiver) = mpsc::channel();
+        m.excerpts.result = Some(receiver);
+        let (snap_tx, snap_rx) = mpsc::channel();
+        m.snapshot.result = Some(snap_rx);
+        m.reset(StartTab::Chats);
+        assert!(sender.send(("first".into(), messages())).is_err());
+        assert!(snap_tx
+            .send((0, Err(io::ErrorKind::TimedOut.into())))
+            .is_err());
+        let text = rendered(&m);
+        assert!(text.contains("[Chats]"));
+        assert!(!text.contains("private excerpt"));
+        assert!(m.panel.data.is_none());
     }
 
     #[test]

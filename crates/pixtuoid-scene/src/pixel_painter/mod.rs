@@ -90,6 +90,7 @@ mod palette;
 mod seat;
 mod sim;
 mod trading_event;
+pub use trading_event::{trading_event_phase, TradingEventPhase};
 
 pub use anchors::character_anchor;
 // The ToolKind→glow-hue seam the binary's footer tints tool segments with, so a

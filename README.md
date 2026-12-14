@@ -47,7 +47,7 @@ Launch it:
 pocket-office
 ```
 
-This opens the full illustrated office. Click **Next** or **Prev**, or use the left/right arrow keys, to visit trading, the office floors, and Vivian’s office. Active coworkers type; waiting coworkers raise a hand. The bottom bar distinguishes live sessions from decorative residents. No space bar or theme flag is needed.
+This opens the illustrated office on the trading floor. Press **↑** to ride up through the office to Vivian’s executive room, and **↓** to come back down. Coworkers’ conversations appear above the speaker. Press **Tab** for the agent tree, **Shift+S** for Skills and Chats, and **Esc** to return to the room. No space bar or theme flag is needed.
 
 On your first launch, close the graphical window before opening `pocket-office run`. Press `s` to connect the agent tools you use, quit with `q`, then reopen `pocket-office`. The terminal and graphical offices use the same local connection, so run one at a time. Your existing connections and names carry over. `pocket-office floating` also opens the graphical office.
 
@@ -72,7 +72,7 @@ In the terminal office, press **Shift+S** to open the same monitor, then **Tab**
 |---|---|---|
 | 🏢 | **Multi-agent office** | Each agent session gets a desk; overflow agents auto-fill new floors |
 | 🛗 | **Multi-floor office** | PageUp/PageDown/↑↓/jk to navigate floors with slide transition |
-| 🪟 | **Floating desktop window** | `pocket-office` opens the illustrated, always-on-top office; use the floor arrows to visit coworkers |
+| 🪟 | **Floating desktop window** | `pocket-office` opens the illustrated office; ride the elevator from trading to Vivian’s executive room with ↑/↓ |
 | 🎛️ | **Vibing** | 200West stays on screen while a sun and moon arc the Hudson skyline and weather rolls past the windows (rain, storm, snow, fog, overcast, windy, smog) |
 | 🐾 | **Office pets** | A cat or dog (one per floor) roams desks, pantry, sofas; sleeps near idle agents. Click to pet — pixel-art hearts float up |
 | 🗂️ | **Agent tree dashboard** | Tab opens a foldable tree of every floor's agents — badged by CLI, with activity tints and tool-call counts |
@@ -84,7 +84,7 @@ In the terminal office, press **Shift+S** to open the same monitor, then **Tab**
 | <img src="docs/images/pix-icons/shield.png" alt=""> | **Hook-safe** | The shim always exits 0 — a stuck visualizer can never block your agent |
 <!-- features:end -->
 
-In the desktop office, the bottom bar counts live sessions separately from decorative residents. All working or waiting coworkers have a place. Up to seven idle coworkers share a room; use the floor arrows to see overflow rooms. A coworker who finishes a task walks out and can return when the session needs attention again. Vivian keeps her own office.
+The bottom bar counts live sessions separately from decorative residents. All working or waiting coworkers have a place. If a floor fills up, **←/→** visits its extra rooms without changing floors. Vivian has one workstation in her private gallery, behind the board table.
 
 ## Supported tools
 
