@@ -427,11 +427,11 @@ pub fn resolve_max_desks(config: &AppConfig, warnings: &mut Vec<String>) -> Opti
     }
 }
 
-/// Return the one public product theme.
+/// Return the regular office theme when no theme is requested on the CLI.
 ///
 /// The legacy config field and the private theme registry remain readable so
-/// older config files and dormant artwork stay compatible, but neither can
-/// change the public Pocket Office build while the product is fixed to 200West.
+/// older config files and dormant artwork stay compatible. An opt-in Waterfront
+/// invocation does not change this default or persist a preference.
 pub fn resolve_theme(_config: &AppConfig) -> &'static pixtuoid_scene::theme::Theme {
     &pixtuoid_scene::theme::GOLDMAN
 }

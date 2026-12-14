@@ -26,6 +26,9 @@ pub struct Cli {
 /// `#[command(flatten)]` so the four flags can't drift between the two commands.
 #[derive(Debug, clap::Args)]
 pub struct SourceArgs {
+    /// 200West: regular office. Waterfront: terminal palette in run; single-chat Codex studio in floating.
+    #[arg(long, value_enum)]
+    pub theme: Option<PublicTheme>,
     /// Empty/whitespace is rejected: an explicit override deserves a loud
     /// answer, and bind("") would strand a relative `.lock` in the CWD.
     #[arg(long, value_parser = parse_nonempty_path, value_hint = clap::ValueHint::FilePath)]
@@ -38,6 +41,19 @@ pub struct SourceArgs {
     pub codex_sessions_root: Option<PathBuf>,
     #[arg(long, value_hint = clap::ValueHint::DirPath)]
     pub pack_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PublicTheme {
+    #[value(name = "200West")]
+    TwoHundredWest,
+    Waterfront,
+}
+
+fn parse_thread_id(s: &str) -> Result<String, String> {
+    pixtuoid_core::source::codex::is_session_uuid(s)
+        .then(|| s.to_ascii_lowercase())
+        .ok_or_else(|| "expected a Codex thread UUID".to_owned())
 }
 
 #[derive(Debug, Subcommand)]
@@ -58,11 +74,22 @@ pub enum Cmd {
         #[arg(long, default_value_t = false)]
         headless: bool,
     },
-    /// Render the live office in a frameless, always-on-top desktop window
-    /// (no TUI). Shares the same source flags as `run`.
+    /// Open the regular floating office, or the single-chat Codex studio with --theme waterfront.
     Floating {
         #[command(flatten)]
         source: SourceArgs,
+    },
+    /// Open Waterfront Studio, following a real Codex session without taking the office hook socket.
+    Waterfront {
+        /// Follow this exact root chat. Otherwise uses CODEX_THREAD_ID or an unambiguous open chat where supported.
+        #[arg(long, value_name = "THREAD_ID", value_parser = parse_thread_id)]
+        session: Option<String>,
+        /// Override the Codex sessions directory.
+        #[arg(long, value_hint = clap::ValueHint::DirPath)]
+        codex_sessions_root: Option<PathBuf>,
+        /// Print live state changes instead of opening a window. Ctrl-C to stop.
+        #[arg(long)]
+        status: bool,
     },
     /// Validate a custom sprite pack directory.
     ValidatePack {
@@ -179,6 +206,7 @@ impl Cli {
         let level = self.log_level;
         let cmd = self.cmd.unwrap_or(Cmd::Run {
             source: SourceArgs {
+                theme: None,
                 socket: None,
                 projects_root: None,
                 codex_sessions_root: None,
@@ -202,6 +230,36 @@ fn parse_nonempty_path(s: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waterfront_is_an_explicit_live_choice() {
+        assert!(matches!(
+            Cli::try_parse_from(["pocket-office"])
+                .unwrap()
+                .cmd_or_default()
+                .1,
+            Cmd::Run { .. }
+        ));
+        for cmd in ["run", "floating"] {
+            assert!(Cli::try_parse_from(["pocket-office", cmd, "--theme", "waterfront"]).is_ok());
+            assert!(Cli::try_parse_from(["pocket-office", cmd, "--theme", "typo"]).is_err());
+        }
+        assert!(Cli::try_parse_from([
+            "pocket-office",
+            "waterfront",
+            "--session",
+            "01234567-89ab-cdef-0123-456789abcdef",
+            "--status"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "pocket-office",
+            "waterfront",
+            "--session",
+            "../../another-chat"
+        ])
+        .is_err());
+    }
 
     #[test]
     fn empty_socket_is_a_hard_parse_error() {
@@ -266,9 +324,9 @@ mod tests {
     }
 
     #[test]
-    fn public_cli_rejects_theme_switching() {
+    fn dormant_themes_stay_unavailable() {
         assert!(Cli::try_parse_from(["pixtuoid", "--theme", "normal"]).is_err());
-        assert!(Cli::try_parse_from(["pixtuoid", "run", "--theme", "200West"]).is_err());
+        assert!(Cli::try_parse_from(["pixtuoid", "run", "--theme", "dracula"]).is_err());
     }
 
     #[test]

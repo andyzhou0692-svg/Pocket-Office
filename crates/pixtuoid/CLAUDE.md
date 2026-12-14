@@ -16,6 +16,18 @@ painter is the SIBLING crate `pixtuoid-web`. Cross-cutting rules: workspace
 
 ## Layout
 
+Waterfront is opt-in: `waterfront` and `floating --theme waterfront` use
+`floating/waterfront.rs` over the real Codex source and reducer (no shared hook
+socket, synthetic residents, or geometry writes). The session tracker feeds the
+same states to the art and `--status`. `run --theme waterfront` requests the
+terminal palette only. Default run/floating remain 200West.
+
+Waterfront accepts only a verified Codex **root**. `--session` takes priority
+over `CODEX_THREAD_ID`; a missing or child pin never falls back to another
+chat. With no pin, a unique configured Vivian or a single live root can bind.
+On systems without open-file visibility or live hooks, use `--session` and
+start a new turn after attachment: an old rollout alone is not proof of life.
+
 ```
 src/
 ├── main.rs             entry point — arg-parse + dispatch + env glue ONLY (color/truecolor

@@ -24,7 +24,7 @@ use crate::AgentId;
 #[cfg(feature = "native")]
 mod native;
 #[cfg(feature = "native")]
-pub use native::{live_codex_rollout_ids, CodexSource};
+pub use native::{live_codex_rollout_ids, open_codex_rollouts, CodexSource};
 
 pub const SOURCE_NAME: &str = "codex";
 
@@ -51,6 +51,11 @@ pub(super) fn codex_turn_boundary(outer: &str, inner: &str) -> Option<CodexTurnB
         .find_map(|(name, boundary)| (*name == inner).then_some(*boundary))
 }
 
+/// Current turn state, if this pair of wire types marks an actual turn boundary.
+pub fn codex_turn_running(outer: &str, inner: &str) -> Option<bool> {
+    codex_turn_boundary(outer, inner).map(|boundary| boundary == CodexTurnBoundary::Started)
+}
+
 /// Trailing canonical UUID (`8-4-4-4-12`) of a `rollout-<ts>-<UUID>.jsonl`
 /// filename. Equals the hook payload's `session_id`, so hook and JSONL events
 /// coalesce. Falls back to the full stem if no trailing UUID is present.
@@ -60,14 +65,15 @@ pub fn codex_id_from_path(path: &Path) -> String {
     // lands mid-codepoint returns None instead of panicking — this runs on
     // every file under the watched tree.
     let tail = stem.get(stem.len().saturating_sub(36)..).unwrap_or("");
-    if is_uuid(tail) {
+    if is_session_uuid(tail) {
         tail.to_string()
     } else {
         stem.to_string()
     }
 }
 
-fn is_uuid(s: &str) -> bool {
+/// Whether an explicit Codex thread ID can be joined to a rollout filename.
+pub fn is_session_uuid(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 36
         && b.iter().enumerate().all(|(i, &c)| match i {
@@ -356,7 +362,7 @@ mod tests {
     /// non-UUID stems into the id space.
     #[test]
     fn is_uuid_requires_length_dashes_and_hex() {
-        assert!(is_uuid("0196fdb2-99d1-7db2-9ded-93a4a0d4a90e"));
+        assert!(is_session_uuid("0196fdb2-99d1-7db2-9ded-93a4a0d4a90e"));
         for bad in [
             "",
             "abc",                                   // wrong length
@@ -365,7 +371,7 @@ mod tests {
             "0196fdb2x99d1-7db2-9ded-93a4a0d4a90e",  // dash position wrong
             "0196fdb2-99d1-7db2-9ded-93a4a0d4a90g",  // non-hex digit
         ] {
-            assert!(!is_uuid(bad), "{bad:?} must not read as a UUID");
+            assert!(!is_session_uuid(bad), "{bad:?} must not read as a UUID");
         }
     }
 

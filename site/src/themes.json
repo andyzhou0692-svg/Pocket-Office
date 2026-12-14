@@ -6,5 +6,12 @@
     "accent": "#4376a9",
     "accent2": "#dabe91",
     "featured": true
+  },
+  {
+    "id": "waterfront",
+    "name": "Waterfront",
+    "blurb": "Maple desks and slate carpet above the harbor",
+    "accent": "#a0d7cf",
+    "accent2": "#d4a267"
   }
 ]

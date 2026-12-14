@@ -1003,6 +1003,13 @@ test('showcase studio: deep-links tune, dial and chips swap hydrated stages, the
     'src',
     /space_pantry\.png/
   );
+  const waterfront = page.locator('[data-stage="spaces"] .osd__chip', { hasText: 'Waterfront' });
+  await waterfront.click();
+  await expect(waterfront).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-stage="spaces"] img.terminal__screen')).toHaveAttribute(
+    'src',
+    /theme_waterfront\.png/
+  );
   // Play policy: back on the default channel with #studio in view, the clip
   // plays inline (muted autoplay is gesture-free in chromium) — no controls.
   await page.locator('button.mon[data-ch="agents"]').click();
@@ -1067,8 +1074,7 @@ test('VIBING channel: live office paints, is pause-gated, chips drive it', async
   await expect(stormChip).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(vibingShot, { timeout: 5_000 }).not.toBe(beforeWeather);
 
-  // 200West is the only public office theme, so the live demo exposes no
-  // alternate-theme chips while weather remains interactive.
+  // The live web demo stays on 200West. The Waterfront still is in Spaces.
   await expect(page.locator('[data-stage="vibing"] .osd__chip[data-theme]')).toHaveCount(0);
   await expect(stormChip).toHaveClass(/is-active/);
 

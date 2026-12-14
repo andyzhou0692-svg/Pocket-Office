@@ -31,6 +31,8 @@ pixtuoid-scene = { path = "../pixtuoid-scene", version = "0.15.0" }
 # pixtuoid-scene (the wasm-compiled engine) never sees this dep — binary-only, so
 # the wasm hero renders text as a crisp DOM overlay, not baked pixels.
 ab_glyph = "0.2"
+# Only the optional Waterfront window decodes PNG artwork; GIF encoding is for examples.
+image = { version = "0.25", default-features = false, features = ["png"] }
 tokio              = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net", "fs", "io-util"] }
 ratatui            = { workspace = true }
 crossterm          = { workspace = true }
@@ -102,7 +104,7 @@ snapbox  = { version = "1", features = ["json"] }
 schemars = "1"
 # test-util: paused-clock signal-arm tests in runtime/driver.rs (headless_loop).
 tokio    = { workspace = true, features = ["test-util"] }
-image    = { version = "0.25", default-features = false, features = ["png", "gif"] }
+image    = { version = "0.25", default-features = false, features = ["gif"] }
 insta    = "1"
 
 [[example]]

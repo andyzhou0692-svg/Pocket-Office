@@ -3,7 +3,7 @@
 pixtuoid stores its settings in `~/.config/pixtuoid/config.toml` (respecting
 `$XDG_CONFIG_HOME`). The file is created on first launch. **Every user setting is
 optional** — omit a key to use its default. CLI flags override the file
-where documented. The public office theme is fixed to `200West`.
+where documented. The default office theme is `200West`.
 
 ## Example
 
@@ -103,9 +103,22 @@ reason. No partial override set is rendered.
 
 ## Themes
 
-The public build is fixed to `200West`. The `t` theme picker and `--theme` flag
-are disabled. Existing config files may still contain a legacy `theme` key. It
-is preserved for compatibility but ignored for now.
+`pocket-office` and `pocket-office floating` keep the regular 200West office.
+`pocket-office run --theme waterfront` uses Waterfront's palette in the regular
+terminal layout. `pocket-office waterfront` (or `pocket-office floating --theme
+waterfront`) opens the illustrated studio. None writes a theme preference.
+The legacy config `theme` key stays untouched.
+
+Waterfront Studio is an explicit, read-only view of Codex, independent of the
+regular office's connected sources and hook socket. Use `--session THREAD_ID`
+on the `waterfront` subcommand to bind its desk to a specific root chat.
+Otherwise it uses `CODEX_THREAD_ID` if available, then looks for an unambiguous
+root. On systems that cannot inspect Codex's open files (including Windows),
+pass `--session THREAD_ID`, then start a new turn in that chat after opening
+Waterfront. An unavailable or ambiguous session leaves the desk empty instead of
+borrowing activity from another chat. `pocket-office waterfront --status` prints
+changes without opening a window; Ctrl-C stops it. The window closes normally
+and never changes your regular floating window's size or position.
 
 ## Custom sprite packs
 

@@ -46,6 +46,32 @@ pub fn live_codex_rollout_ids(sessions_root: &Path) -> Option<ProbeSnapshot> {
     live_codex_rollout_ids_with_cache(sessions_root, &Mutex::new(TurnStateCache::default()))
 }
 
+/// Rollouts still held by Codex, including resting Desktop chats. Unlike
+/// desk admission these paths do not attest to a currently running turn.
+pub fn open_codex_rollouts(sessions_root: &Path) -> Option<Vec<PathBuf>> {
+    let Ok(root) = sessions_root.canonicalize() else {
+        return Some(vec![]);
+    };
+    Some(
+        open_pairs()?
+            .map(|(_, p)| p)
+            .filter(|p| p.starts_with(&root) && is_rollout_filename(p))
+            .collect(),
+    )
+}
+
+fn open_pairs() -> Option<impl Iterator<Item = (i32, PathBuf)>> {
+    Some(
+        fd_probe::pids_by_name("codex")?
+            .into_iter()
+            .flat_map(|pid| {
+                fd_probe::open_vnode_paths(pid)
+                    .into_iter()
+                    .map(move |path| (pid, path))
+            }),
+    )
+}
+
 fn live_codex_rollout_ids_with_cache(
     sessions_root: &Path,
     turn_states: &Mutex<TurnStateCache>,
@@ -60,12 +86,7 @@ fn live_codex_rollout_ids_with_cache(
         );
         return Some(ProbeSnapshot::default());
     };
-    let pids = fd_probe::pids_by_name("codex")?;
-    let pairs = pids.into_iter().flat_map(|pid| {
-        fd_probe::open_vnode_paths(pid)
-            .into_iter()
-            .map(move |path| (pid, path))
-    });
+    let pairs = open_pairs()?;
     let mut turn_states = turn_states.lock().ok()?;
     Some(rollout_ids_from_paths_with_cache(
         &root,
@@ -330,6 +351,17 @@ impl Source for CodexSource {
     }
 
     async fn run(self: Box<Self>, tx: TaggedSender) -> Result<()> {
+        self.watcher().run(tx).await
+    }
+}
+
+impl CodexSource {
+    /// Subscribe without creating a Codex directory (e.g. a passive session inspector).
+    pub async fn watch_existing(self, tx: TaggedSender) -> Result<()> {
+        self.watcher().run_with_root(tx, false).await
+    }
+
+    fn watcher(&self) -> JsonlWatcher {
         let mut watcher = JsonlWatcher::new(
             self.sessions_root.clone(),
             SOURCE_NAME.to_string(),
@@ -348,13 +380,26 @@ impl Source for CodexSource {
         if let Some(unclaims) = &self.child_end_unclaims {
             watcher = watcher.with_child_end_unclaims(unclaims.clone());
         }
-        watcher.run(tx).await
+        watcher
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn passive_observer_refuses_to_create_a_missing_sessions_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("typo");
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let source = CodexSource {
+            sessions_root: root.clone(),
+            child_end_unclaims: None,
+        };
+        assert!(source.watch_existing(tx).await.is_err());
+        assert!(!root.exists());
+    }
 
     #[test]
     fn codex_session_ended_is_always_false() {

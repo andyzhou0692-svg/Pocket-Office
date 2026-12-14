@@ -1,12 +1,42 @@
 //! Logging bootstrap (#157): the tracing-subscriber install + the log-file path
-//! resolution/rotation. Binary-crate module (lifted out of `main.rs`); `main()`
-//! computes `tui_active` from the parsed command and calls [`init`] once.
+//! resolution/rotation. The parsed command controls where logs may go.
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use pixtuoid::cli::{Cmd, LogLevel, PublicTheme, SourceArgs};
 use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Destination {
+    Silent,
+    File,
+    Stderr,
+}
+
+fn destination(cmd: &Cmd, level: LogLevel) -> Destination {
+    match cmd {
+        // The shared watcher can warn about other sessions. An inherited log env
+        // or the floating alias must not expose their filenames in a one-chat view.
+        Cmd::Waterfront { .. }
+        | Cmd::Floating {
+            source:
+                SourceArgs {
+                    theme: Some(PublicTheme::Waterfront),
+                    ..
+                },
+        } => match level {
+            LogLevel::Debug | LogLevel::Trace => Destination::Stderr,
+            _ => Destination::Silent,
+        },
+        Cmd::Floating { .. }
+        | Cmd::Run {
+            headless: false, ..
+        } => Destination::File,
+        _ => Destination::Stderr,
+    }
+}
 
 /// Install the global tracing subscriber. Log routing:
 ///   TUI mode: ALWAYS log to the file (#157) — the alternate screen owns
@@ -18,7 +48,14 @@ use tracing_subscriber::EnvFilter;
 ///   `floating`: file-log like the TUI — it's a long-running GUI; tracing spam
 ///     into the launching terminal would be noise (config warnings still
 ///     eprintln to that terminal via build_run_config before the window opens).
-pub(crate) fn init(tui_active: bool, log_level: &'static str) {
+///   Waterfront Studio (including its floating alias): no subscriber by default;
+///     an explicit debug/trace level sends diagnostics to stderr only.
+pub(crate) fn init(cmd: &Cmd, level: LogLevel) {
+    let target = destination(cmd, level);
+    if target == Destination::Silent {
+        return;
+    }
+    let log_level = level.as_str();
     // RUST_LOG wins only when set to a NON-EMPTY value; an empty RUST_LOG
     // parses as Ok(zero directives) = everything OFF, which would silently
     // defeat logging on the verbose / $PIXTUOID_LOG / --headless paths that
@@ -37,7 +74,7 @@ pub(crate) fn init(tui_active: bool, log_level: &'static str) {
     // semantics XDG_STATE_HOME / XDG_CONFIG_HOME / PIXTUOID_HOOK already use.
     let explicit_log_file = pixtuoid::install::io::nonempty_env("PIXTUOID_LOG").is_some();
 
-    if tui_active {
+    if target == Destination::File {
         // Explicit verbosity keeps today's semantics (the full --log-level /
         // RUST_LOG filter); the always-on default floors at warn so the file
         // captures errors without accumulating info-level noise. RUST_LOG
@@ -173,6 +210,38 @@ impl std::io::Write for MutexFileWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waterfront_trace_is_explicit_and_never_uses_the_regular_office_log() {
+        use clap::Parser;
+        use pixtuoid::cli::Cli;
+
+        let route = |args: &[&str]| {
+            let (level, cmd) = Cli::try_parse_from(args).unwrap().cmd_or_default();
+            destination(&cmd, level)
+        };
+        for args in [
+            &["pixtuoid", "waterfront"][..],
+            &["pixtuoid", "waterfront", "--status"],
+            &["pixtuoid", "floating", "--theme", "waterfront"],
+        ] {
+            assert_eq!(route(args), Destination::Silent);
+            for level in ["debug", "trace"] {
+                let mut explicit = args.to_vec();
+                explicit.extend(["--log-level", level]);
+                assert_eq!(route(&explicit), Destination::Stderr);
+            }
+        }
+        assert_eq!(route(&["pixtuoid", "floating"]), Destination::File);
+        assert_eq!(
+            route(&["pixtuoid", "run", "--theme", "waterfront"]),
+            Destination::File
+        );
+        assert_eq!(
+            route(&["pixtuoid", "run", "--headless"]),
+            Destination::Stderr
+        );
+    }
 
     #[test]
     fn empty_rust_log_falls_back_to_requested_level() {

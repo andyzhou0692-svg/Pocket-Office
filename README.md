@@ -56,6 +56,14 @@ The always-on-top ambient window is available through:
 pocket-office floating
 ```
 
+For the **Waterfront Studio** floating theme, run `pocket-office waterfront`.
+Vivian types during a real Codex turn, relaxes between turns, and raises her hand
+when the session is waiting. Click her desk for a close-up; click again to return.
+In a terminal outside Codex, `pocket-office waterfront --session THREAD_ID` follows
+one specific chat. Add `--status` to see the same state changes as text.
+This view reads local Codex activity; it makes no model calls, installs no hooks,
+and can run alongside your regular office.
+
 ### Local skill dashboard
 
 From a source checkout, run `python3 scripts/skill-monitor/server.py --open` (Python 3.11 or later). Open **Activity** and select a conversation to read excerpts from its two most recent completed exchanges. Messages are read on demand from local Codex or Claude records. The dashboard listens on `127.0.0.1`.
@@ -81,7 +89,7 @@ In the terminal office, press **Shift+S** to open the same monitor, then **Tab**
 | <img src="docs/images/pix-icons/shield.png" alt=""> | **Hook-safe** | The shim always exits 0 — a stuck visualizer can never block your agent |
 <!-- features:end -->
 
-Pocket Office adds five persistent residents, three additional quiet-period coworkers, higher-detail character faces and richer office assets. Vivian represents the real root session. Real subagents can appear as Tom, Jess, Amy or Alison through local zero-token keyword preferences, with recurring roster names for overflow. The office shows every active or waiting agent and uses idle coworkers only to reach a minimum population of eight. Completed working avatars walk out before quiet coworkers take their seats. The public build currently shows only `200West`, including Hudson traffic, occasional yachts and a suited paddleboard commuter.
+Pocket Office adds five persistent residents, three additional quiet-period coworkers, higher-detail character faces and richer office assets. Vivian represents the real root session. Real subagents can appear as Tom, Jess, Amy or Alison through local zero-token keyword preferences, with recurring roster names for overflow. The office shows every active or waiting agent and uses idle coworkers only to reach a minimum population of eight. Completed working avatars walk out before quiet coworkers take their seats. The default `200West` office includes Hudson traffic, occasional yachts and a suited paddleboard commuter.
 
 ## Supported tools
 
@@ -100,7 +108,7 @@ _\* experimental — limited testing, unsigned binaries._
 
 ## Configuration
 
-Configuration currently lives at `~/.config/pixtuoid/config.toml`. This inherited path remains stable so existing users and hook integrations do not break. Every key is optional. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for desk capacity, persistent visual names, pets, custom sprite packs and furniture positions. The office theme is fixed to `200West` for now.
+Configuration currently lives at `~/.config/pixtuoid/config.toml`. This inherited path remains stable so existing users and hook integrations do not break. Every key is optional. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for desk capacity, persistent visual names, pets, custom sprite packs and furniture positions. The regular office still defaults to `200West`; `pocket-office run --theme waterfront` selects the Waterfront **palette** for one terminal run. The illustrated room is in the floating view.
 
 ## How it works
 

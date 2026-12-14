@@ -7,6 +7,7 @@ mod new_york;
 mod normal;
 mod succession;
 mod tokyo_night;
+mod waterfront;
 
 use pixtuoid_core::sprite::Rgb;
 
@@ -19,11 +20,13 @@ pub use new_york::NEW_YORK;
 pub use normal::NORMAL;
 pub use succession::SUCCESSION;
 pub use tokyo_night::TOKYO_NIGHT;
+pub use waterfront::WATERFRONT;
 
 pub(crate) const GOLDMAN_THEME_NAME: &str = "200West";
 pub(crate) const NEW_YORK_THEME_NAME: &str = "new-york";
 pub(crate) const SUCCESSION_THEME_NAME: &str = "succession";
 pub(crate) const TOKYO_NIGHT_THEME_NAME: &str = "tokyo-night";
+const WATERFRONT_THEME_NAME: &str = "waterfront";
 
 /// Light vs Dark classification — drives effects that only look right on
 /// one or the other (e.g. ceiling halos read as soft glow on dark themes
@@ -64,7 +67,7 @@ pub struct Theme {
 impl Theme {
     pub(crate) fn visual_profile(&self) -> VisualProfile {
         match self.name {
-            GOLDMAN_THEME_NAME => VisualProfile::Goldman,
+            GOLDMAN_THEME_NAME | WATERFRONT_THEME_NAME => VisualProfile::Goldman,
             TOKYO_NIGHT_THEME_NAME => VisualProfile::TokyoTower,
             SUCCESSION_THEME_NAME => VisualProfile::CentralPark,
             NEW_YORK_THEME_NAME => VisualProfile::EmpireState,
@@ -282,6 +285,7 @@ pub static ALL_THEMES: &[&Theme] = &[
     &GOLDMAN,
     &SUCCESSION,
     &NEW_YORK,
+    &WATERFRONT,
 ];
 
 pub fn theme_by_name(name: &str) -> Option<&'static Theme> {
@@ -342,9 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn public_site_exposes_only_two_hundred_west() {
-        // The renderer keeps dormant palettes for a future product decision,
-        // while the public manifest deliberately exposes only 200West.
+    fn public_site_exposes_only_the_default_and_opt_in_waterfront() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/src/themes.json");
         let json = match std::fs::read_to_string(path) {
             Ok(s) => s,
@@ -362,9 +364,45 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec!["200West"],
+            vec!["200West", "waterfront"],
             "the public site must not expose dormant office palettes"
         );
+        for id in ids {
+            assert_eq!(theme_by_name(id).map(|t| t.name), Some(id));
+        }
+        assert_eq!(manifest.iter().filter(|t| t["featured"] == true).count(), 1);
+        assert_eq!(manifest[0]["featured"], true);
+    }
+
+    #[test]
+    fn waterfront_has_readable_signage_against_its_charcoal_panel_and_carpet() {
+        let t = theme_by_name("waterfront").expect("opt-in studio palette");
+        assert_eq!(t.kind, ThemeKind::Dark);
+        assert_eq!(t.visual_profile(), VisualProfile::Goldman);
+        assert_ne!(t.surface.wall, GOLDMAN.surface.wall);
+        assert_ne!(t.furniture.wood_top, GOLDMAN.furniture.wood_top);
+        fn luminance(c: Rgb) -> f64 {
+            let linear = |v: u8| {
+                let s = f64::from(v) / 255.;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        for (ink, bg) in [
+            (t.ui.neon_brand, t.office.neon_panel_bg),
+            (t.ui.neon_star, t.office.neon_panel_bg),
+            (t.ui.label_active, t.surface.carpet_light),
+            (t.ui.label_waiting, t.surface.carpet_light),
+            (t.ui.label_idle, t.surface.carpet_light),
+            (t.ui.tooltip_text, t.ui.tooltip_bg),
+            (t.ui.tooltip_dim, t.ui.tooltip_bg),
+        ] {
+            assert!((luminance(ink) + 0.05) / (luminance(bg) + 0.05) >= 4.5);
+        }
     }
 
     #[test]

@@ -11,7 +11,11 @@
 
 mod geometry;
 pub mod offscreen;
+mod waterfront;
+mod waterfront_art;
+mod waterfront_session;
 mod window;
+pub use waterfront::run_waterfront;
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
