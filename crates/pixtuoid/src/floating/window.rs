@@ -15,11 +15,11 @@ use pixtuoid_core::sprite::format::Pack;
 use pixtuoid_core::state::{DaemonLiveness, SceneState, MAX_FLOORS};
 use tokio::sync::watch;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{ResizeDirection, Window, WindowId, WindowLevel};
+use winit::window::{Fullscreen, ResizeDirection, Window, WindowId, WindowLevel};
 
 use super::illustrated_stage::Nav;
 use super::offscreen::OfficeRenderer;
@@ -38,13 +38,18 @@ pub(crate) enum FloatingEvent {
 /// renderer (owns cross-frame caches), the live scene receiver, and the per-floor desk
 /// capacity atomics it keeps in sync with the rendered office.
 pub(crate) struct FloatingApp {
+    companion: Option<super::companion::Host>,
+    popup_active: bool,
+    startup_error: Option<anyhow::Error>,
     inspector: super::illustrated_inspector::Inspector,
     illustrated: Option<super::illustrated_stage::Stage>,
     elevator: Option<Elevator>,
+    surface_blit: super::illustrated::blit::SurfaceBlit,
+    draw_started: Instant,
     first_run: bool,
     epoch: Instant,
     title: String,
-    cfg: FloatingConfig,
+    office: OfficePresentation,
     theme: &'static Theme,
     pack: Pack,
     config_path: PathBuf,
@@ -74,6 +79,74 @@ const ACTIVE_FPS: u64 = 30;
 /// Slow ambient tick when the office is EMPTY — keeps the time-driven ambient layer
 /// (clock/weather/lightning/day-night/pet) moving without the 30fps cost of the active path.
 const IDLE_AMBIENT_FPS: u64 = 1;
+const INSPECTOR_POLL: Duration = Duration::from_millis(100);
+
+fn next_draw(started: Instant, now: Instant, interval: Duration) -> (Instant, bool) {
+    let deadline = started + interval;
+    if now < deadline {
+        (deadline, false)
+    } else {
+        // A hidden/occluded OS window may decline a requested redraw. Let its
+        // next timer wake sleep normally rather than spinning on a past deadline.
+        (now + interval, true)
+    }
+}
+
+fn startup_fullscreen(illustrated: bool) -> Option<Fullscreen> {
+    illustrated.then_some(Fullscreen::Borderless(None))
+}
+
+struct OfficePresentation {
+    windowed: FloatingConfig,
+    fullscreen: Option<Fullscreen>,
+}
+
+impl OfficePresentation {
+    fn new(windowed: FloatingConfig, illustrated: bool) -> Self {
+        Self {
+            windowed,
+            fullscreen: startup_fullscreen(illustrated),
+        }
+    }
+
+    fn remember(
+        &mut self,
+        fullscreen: Option<Fullscreen>,
+        size: PhysicalSize<u32>,
+        scale: f64,
+        position: Option<PhysicalPosition<i32>>,
+    ) -> bool {
+        self.fullscreen = fullscreen;
+        let Some((width, height)) = windowed_size(size, scale, self.fullscreen.is_some()) else {
+            return false;
+        };
+        self.windowed = FloatingConfig {
+            width,
+            height,
+            x: position.map(|p| p.x),
+            y: position.map(|p| p.y),
+            ..self.windowed
+        };
+        true
+    }
+}
+
+fn fullscreen_shortcut(key: &Key, panel_open: bool, fullscreen: bool) -> Option<bool> {
+    match key {
+        Key::Named(NamedKey::F11) => Some(!fullscreen),
+        Key::Character(c) if !panel_open && c.eq_ignore_ascii_case("f") => Some(!fullscreen),
+        Key::Named(NamedKey::Escape) if !panel_open && fullscreen => Some(false),
+        _ => None,
+    }
+}
+
+fn windowed_size(size: PhysicalSize<u32>, scale: f64, fullscreen: bool) -> Option<(u32, u32)> {
+    if fullscreen || size.width == 0 || size.height == 0 {
+        return None;
+    }
+    let logical = size.to_logical::<f64>(scale);
+    Some((logical.width.round() as u32, logical.height.round() as u32))
+}
 
 fn nav_key(key: &Key) -> Option<Nav> {
     match key {
@@ -129,6 +202,9 @@ impl FloatingApp {
         first_run: bool,
     ) -> Self {
         Self {
+            companion: None,
+            popup_active: false,
+            startup_error: None,
             inspector: Default::default(),
             illustrated: (!custom).then(|| {
                 super::illustrated_stage::Stage::new(
@@ -138,10 +214,12 @@ impl FloatingApp {
                 )
             }),
             elevator: None,
+            surface_blit: Default::default(),
+            draw_started: Instant::now(),
             first_run,
             epoch: Instant::now(),
             title: String::new(),
-            cfg,
+            office: OfficePresentation::new(cfg, !custom),
             theme,
             pack,
             config_path,
@@ -158,23 +236,82 @@ impl FloatingApp {
         }
     }
 
+    pub(super) fn start_in_popup(&mut self, popup: bool) {
+        self.popup_active = popup;
+    }
+
+    pub(super) fn finish(self) -> anyhow::Result<()> {
+        self.startup_error.map_or(Ok(()), Err)
+    }
+
+    fn show_popup(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
+        let first = self.window.is_none();
+        if self.companion.is_none() {
+            self.companion = Some(super::companion::create(
+                self.config_path.with_file_name("companion-pin.txt"),
+            )?);
+        }
+        if let Some(popup) = self.companion.as_mut() {
+            popup.show(event_loop, !first)?;
+        }
+        self.persist_geometry();
+        self.popup_active = true;
+        if let Some(window) = self.window.take() {
+            // Releasing the native fullscreen window also releases its macOS Space.
+            // The stage, reducer, inspector and current floor stay alive.
+            window.set_visible(false);
+            self.surface = None;
+            self.context = None;
+        }
+        Ok(())
+    }
+
+    fn restore_office(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(popup) = self.companion.as_mut() {
+            popup.hide();
+        }
+        self.popup_active = false;
+        self.title.clear();
+        self.resumed(event_loop);
+        if let Some(window) = self.window.as_ref() {
+            window.focus_window();
+        }
+    }
+
+    fn try_show_popup(&mut self, event_loop: &ActiveEventLoop) {
+        if let Err(e) = self.show_popup(event_loop) {
+            tracing::warn!("could not open Vivian's popup: {e:#}");
+            if let Some(w) = self.window.as_ref() {
+                w.set_title("Popup unavailable · close any older Vivian popup and press O");
+            }
+        }
+    }
+
     /// Persist the current window geometry into `[floating]` (best-effort — a save error
     /// must not block quitting). Size is stored LOGICAL (HiDPI-stable); position PHYSICAL.
-    fn persist_geometry(&self) {
-        let Some(window) = &self.window else {
+    fn persist_geometry(&mut self) {
+        // Never substitute a display-sized fullscreen surface for the user's
+        // restored window rectangle in [floating].
+        if !self.remember_geometry() {
             return;
-        };
-        let logical = window.inner_size().to_logical::<f64>(window.scale_factor());
-        let pos = window.outer_position().ok();
-        if let Err(e) = config::save_floating(
-            &self.config_path,
-            logical.width.round() as u32,
-            logical.height.round() as u32,
-            pos.map(|p| p.x),
-            pos.map(|p| p.y),
-        ) {
+        }
+        let rect = self.office.windowed;
+        if let Err(e) =
+            config::save_floating(&self.config_path, rect.width, rect.height, rect.x, rect.y)
+        {
             tracing::warn!("pixtuoid floating: could not persist window geometry: {e}");
         }
+    }
+
+    fn remember_geometry(&mut self) -> bool {
+        self.window.as_ref().is_some_and(|w| {
+            self.office.remember(
+                w.fullscreen(),
+                w.inner_size(),
+                w.scale_factor(),
+                w.outer_position().ok(),
+            )
+        })
     }
 
     fn navigate(&mut self, nav: Nav) {
@@ -208,8 +345,32 @@ impl FloatingApp {
         }
     }
 
+    fn handle_fullscreen(&mut self, key: &Key) -> bool {
+        let Some(window) = self
+            .window
+            .as_ref()
+            .filter(|_| self.illustrated.is_some())
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(enter) = fullscreen_shortcut(
+            key,
+            self.inspector.title().is_some(),
+            window.fullscreen().is_some(),
+        ) else {
+            return false;
+        };
+        if enter {
+            self.persist_geometry();
+        }
+        window.set_fullscreen(startup_fullscreen(enter));
+        true
+    }
+
     /// Fit the authored rooms to the window, or upscale the smaller custom-pack sprites.
     fn redraw(&mut self) {
+        self.draw_started = Instant::now();
         // Clone the Rc to release the `self.window` borrow before touching `self.surface`.
         let Some(window) = self.window.clone() else {
             return;
@@ -225,7 +386,7 @@ impl FloatingApp {
             let panel = self.inspector.title();
             let title = panel.map_or_else(
                 || super::illustrated::window_title(&frame, self.first_run),
-                str::to_owned,
+                |tab| format!("Pocket Office · {tab}"),
             );
             if self.title != title {
                 window.set_title(&title);
@@ -234,6 +395,7 @@ impl FloatingApp {
             if self.elevator.as_ref().is_some_and(|e| e.trip.is_done(now)) {
                 self.elevator = None;
             }
+            let room_image;
             let (image, (l, t, w, h)) = if panel.is_some() {
                 (
                     self.inspector.render(
@@ -258,7 +420,8 @@ impl FloatingApp {
                 if let Some(e) = &self.elevator {
                     e.paint(&mut image, now);
                 }
-                (image, super::illustrated::viewport(win_w, win_h))
+                room_image = image;
+                (&room_image, super::illustrated::viewport(win_w, win_h))
             };
             let Some(surface) = self.surface.as_mut() else {
                 return;
@@ -272,29 +435,8 @@ impl FloatingApp {
             if dst.len() != win_w as usize * win_h as usize {
                 return;
             }
-            dst.fill(0x16232b);
-            // Filter when reducing to preserve lettering and fine brush marks.
-            // Magnification deliberately retains the original Waterfront pixel edges.
-            let scaled;
-            let img = if (w, h) == image.dimensions() {
-                &image
-            } else {
-                let filter = if w < image.width() {
-                    image::imageops::FilterType::Triangle
-                } else {
-                    image::imageops::FilterType::Nearest
-                };
-                scaled = image::imageops::resize(&image, w, h, filter);
-                &scaled
-            };
-            for (y, row) in img.rows().enumerate() {
-                let start = (t as usize + y) * win_w as usize + l as usize;
-                for (out, &image::Rgb([r, g, b])) in
-                    dst[start..start + w as usize].iter_mut().zip(row)
-                {
-                    *out = u32::from_be_bytes([0, r, g, b]);
-                }
-            }
+            self.surface_blit
+                .paint(image, &mut dst, win_w as usize, (l, t, w, h));
             window.pre_present_notify();
             let _ = dst.present();
             return;
@@ -417,18 +559,27 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
         }
     }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.popup_active {
+            if let Err(e) = self.show_popup(event_loop) {
+                self.startup_error = Some(e.context("opening Vivian’s popup"));
+                event_loop.exit();
+            }
+            return;
+        }
         if self.window.is_some() {
             return; // already created — a re-resume must not spawn a second window
         }
+        let rect = self.office.windowed;
         let mut attrs = Window::default_attributes()
             .with_title("Pocket Office")
             .with_decorations(self.illustrated.is_some())
             .with_resizable(true)
-            .with_window_level(WindowLevel::AlwaysOnTop)
-            .with_inner_size(LogicalSize::new(
-                self.cfg.width as f64,
-                self.cfg.height as f64,
-            ))
+            .with_window_level(if self.illustrated.is_some() {
+                WindowLevel::Normal
+            } else {
+                WindowLevel::AlwaysOnTop
+            })
+            .with_inner_size(LogicalSize::new(rect.width as f64, rect.height as f64))
             .with_min_inner_size(LogicalSize::new(
                 config::FLOATING_MIN_W as f64,
                 config::FLOATING_MIN_H as f64,
@@ -437,8 +588,8 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
         // connected monitor; else let the OS place it. A window last closed on a now-
         // disconnected monitor would otherwise restore fully off-screen and be
         // unrecoverable (frameless + no taskbar + always-on-top → no way to drag it back).
-        if let (Some(x), Some(y)) = (self.cfg.x, self.cfg.y) {
-            if position_on_a_monitor(event_loop, x, y, self.cfg.width, self.cfg.height) {
+        if let (Some(x), Some(y)) = (rect.x, rect.y) {
+            if position_on_a_monitor(event_loop, x, y, rect.width, rect.height) {
                 attrs = attrs.with_position(PhysicalPosition::new(x, y));
             }
         }
@@ -451,9 +602,9 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
         }
         #[cfg(target_os = "windows")]
         {
-            // No taskbar button — it's an ambient overlay, not a primary window.
+            // Keep legacy overlays out of the taskbar; the full office is a primary window.
             use winit::platform::windows::WindowAttributesExtWindows;
-            attrs = attrs.with_skip_taskbar(true);
+            attrs = attrs.with_skip_taskbar(self.illustrated.is_none());
         }
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Rc::new(w),
@@ -463,6 +614,20 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 return;
             }
         };
+        // Creating fullscreen via WindowAttributes makes macOS use the screen's
+        // frame as the *windowed* restore rectangle. Enter after creating the
+        // saved rectangle, before the first paint, so Escape restores it.
+        if let Some(mode) = self.office.fullscreen.clone() {
+            let mode = match mode {
+                Fullscreen::Borderless(Some(ref prior))
+                    if !event_loop.available_monitors().any(|m| m == *prior) =>
+                {
+                    Fullscreen::Borderless(None)
+                }
+                other => other,
+            };
+            window.set_fullscreen(Some(mode));
+        }
         let context = match softbuffer::Context::new(window.clone()) {
             Ok(c) => c,
             Err(e) => {
@@ -501,9 +666,21 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _window_id: WindowId,
+        window_id: WindowId,
         event: WindowEvent,
     ) {
+        if self.popup_active {
+            if let Some(popup) = self.companion.as_mut() {
+                popup.window_event(event_loop, window_id, event);
+                if popup.take_back() {
+                    self.restore_office(event_loop);
+                }
+            }
+            return;
+        }
+        if self.window.as_ref().is_none_or(|w| w.id() != window_id) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 self.persist_geometry();
@@ -513,6 +690,9 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
+                if self.handle_fullscreen(&event.logical_key) {
+                    return;
+                }
                 if self.illustrated.is_some()
                     && self
                         .inspector
@@ -525,13 +705,21 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 }
                 if let Some(nav) = nav_key(&event.logical_key) {
                     self.navigate(nav);
+                } else if self.illustrated.is_some()
+                    && matches!(event.logical_key.as_ref(), Key::Character("o" | "O"))
+                {
+                    self.try_show_popup(event_loop);
                 }
             }
             WindowEvent::Resized(_) => {
+                self.remember_geometry();
                 self.elevator = None;
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
+            }
+            WindowEvent::Moved(_) => {
+                self.remember_geometry();
             }
             WindowEvent::CursorMoved { position, .. } => self.cursor = position,
             WindowEvent::MouseInput {
@@ -555,6 +743,15 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                             self.cursor.y,
                         ) {
                             self.navigate(nav);
+                        } else if !self.first_run
+                            && super::illustrated::popup_at(
+                                size.width,
+                                size.height,
+                                self.cursor.x,
+                                self.cursor.y,
+                            )
+                        {
+                            self.try_show_popup(event_loop);
                         }
                         return;
                     }
@@ -575,6 +772,13 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(popup) = self.companion.as_mut() {
+            if self.popup_active {
+                popup.about_to_wait(event_loop);
+                return;
+            }
+            popup.poll_hidden_relay(Instant::now());
+        }
         // Real and render-only agents animate continuously (walk/breathe — time-driven), so
         // tick ~30fps WHILE either can be drawn. When the office is EMPTY because it has no
         // real agents and no free desk for a visual coworker, we don't go fully idle: the
@@ -594,18 +798,27 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 .daemons()
                 .values()
                 .all(|d| d.liveness == DaemonLiveness::Down);
-        let next_tick = if self.elevator.is_some() {
+        let next_tick = if self.inspector.title().is_some() {
+            // Poll the inspector's local async results independently of room animation.
+            INSPECTOR_POLL
+        } else if self.elevator.is_some() || self.illustrated.is_some() {
+            // A held walking cel still changes position between its authored frames.
             Duration::from_millis(1000 / ACTIVE_FPS)
-        } else if self.illustrated.is_some() {
-            // Painted walk cycles use held cels, independent of input event frequency.
-            Duration::from_millis(100)
         } else if office_idle {
             Duration::from_millis(1000 / IDLE_AMBIENT_FPS)
         } else {
             Duration::from_millis(1000 / ACTIVE_FPS)
         };
         drop(scene);
-        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next_tick));
+        // A cursor event may wake winit before the timer. Never postpone an
+        // animation frame each time the user moves the mouse.
+        let (deadline, due) = next_draw(self.draw_started, Instant::now(), next_tick);
+        if due {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
     }
 }
 
@@ -614,6 +827,103 @@ mod elevator_tests {
     use super::*;
     use image::{Rgb, RgbImage};
     use pixtuoid_scene::floor::FloorTransition;
+
+    #[test]
+    fn pointer_activity_does_not_restart_the_frame_interval() {
+        let start = Instant::now();
+        let tick = Duration::from_millis(1000 / ACTIVE_FPS);
+        let due = start + tick;
+        assert_eq!(next_draw(start, start + tick / 3, tick), (due, false));
+        assert_eq!(next_draw(start, start + tick / 2, tick), (due, false));
+        assert_eq!(next_draw(start, due, tick), (due + tick, true));
+    }
+
+    #[test]
+    fn regular_office_starts_fullscreen_but_legacy_custom_pack_stays_windowed() {
+        assert!(matches!(
+            startup_fullscreen(true),
+            Some(Fullscreen::Borderless(None))
+        ));
+        assert_eq!(startup_fullscreen(false), None);
+    }
+
+    #[test]
+    fn only_windowed_geometry_is_saved_and_uses_logical_size() {
+        let monitor = PhysicalSize::new(3024, 1964);
+        assert_eq!(windowed_size(monitor, 2., true), None);
+        let window = PhysicalSize::new(1800, 1200);
+        assert_eq!(windowed_size(window, 2., false), Some((900, 600)));
+        assert_eq!(windowed_size(PhysicalSize::new(0, 0), 2., false), None);
+    }
+
+    #[test]
+    fn cold_popup_and_office_round_trips_use_the_last_real_office_presentation() {
+        let startup = FloatingConfig {
+            width: 350,
+            height: 250,
+            x: Some(14),
+            y: Some(6),
+            opacity: 0.9,
+        };
+        // A cold popup has no office window to observe before Office is clicked.
+        let mut state = OfficePresentation::new(startup, true);
+        assert!(state.fullscreen.is_some());
+        assert_eq!(state.windowed, startup);
+        assert!(OfficePresentation::new(startup, false).fullscreen.is_none());
+        // The user exits fullscreen, moves and resizes the office, then presses O.
+        assert!(state.remember(
+            None,
+            PhysicalSize::new(2000, 1360),
+            2.,
+            Some(PhysicalPosition::new(-200, 71))
+        ));
+        let restored = FloatingConfig {
+            width: 1000,
+            height: 680,
+            x: Some(-200),
+            y: Some(71),
+            ..startup
+        };
+        assert_eq!(state.windowed, restored);
+        assert!(state.fullscreen.is_none());
+        // A subsequent fullscreen→popup→office trip must not overwrite the rectangle.
+        assert!(!state.remember(
+            Some(Fullscreen::Borderless(None)),
+            PhysicalSize::new(3024, 1964),
+            2.,
+            Some(PhysicalPosition::new(0, 0))
+        ));
+        assert!(state.fullscreen.is_some());
+        assert_eq!(state.windowed, restored);
+    }
+
+    #[test]
+    fn fullscreen_shortcuts_dont_steal_panel_navigation_or_search_text() {
+        for full in [true, false] {
+            for key in [Key::Named(NamedKey::F11), Key::Character("f".into())] {
+                assert_eq!(fullscreen_shortcut(&key, false, full), Some(!full));
+            }
+            assert_eq!(
+                fullscreen_shortcut(&Key::Named(NamedKey::F11), true, full),
+                Some(!full)
+            );
+            for modal_key in [Key::Named(NamedKey::Escape), Key::Character("f".into())] {
+                assert_eq!(fullscreen_shortcut(&modal_key, true, full), None);
+            }
+            assert_eq!(
+                fullscreen_shortcut(&Key::Named(NamedKey::Tab), false, full),
+                None
+            );
+        }
+        assert_eq!(
+            fullscreen_shortcut(&Key::Named(NamedKey::Escape), false, true),
+            Some(false)
+        );
+        assert_eq!(
+            fullscreen_shortcut(&Key::Named(NamedKey::Escape), false, false),
+            None
+        );
+    }
 
     #[test]
     fn arrows_page_keys_and_vi_keys_match_the_building() {

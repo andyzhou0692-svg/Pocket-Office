@@ -8,6 +8,8 @@ use image::{imageops, Rgb, RgbImage, RgbaImage};
 use pixtuoid_scene::floor::DisplayFloorRole;
 use std::sync::LazyLock;
 
+#[path = "illustrated_blit.rs"]
+pub(super) mod blit;
 #[path = "illustrated_dialogue.rs"]
 mod dialogue;
 #[path = "illustrated_morale.rs"]
@@ -16,6 +18,14 @@ mod morale;
 const RAIL: u32 = 44;
 pub(super) const SIZE: (u32, u32) = (CANVAS.0, CANVAS.1 + RAIL);
 const NAV_WIDTH: i32 = 104;
+const RAIL_SHORTCUT_X: i32 = NAV_WIDTH + 12;
+const RAIL_SHORTCUT_FONT: f32 = 16.;
+const PANEL_SHORTCUTS: &str = "Tab agents · S skills · Shift+S chats · ";
+const POPUP_SHORTCUT: &str = "O popup";
+
+fn popup_label_x() -> i32 {
+    RAIL_SHORTCUT_X + aa_text::text_width(PANEL_SHORTCUTS, RAIL_SHORTCUT_FONT)
+}
 const SETUP_HINT: &str = "To connect your tools, close this window and run: pocket-office run";
 const SETUP_FONT: f32 = 19.;
 const PAPER: [u8; 3] = [240, 231, 210];
@@ -193,7 +203,9 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
         DisplayFloorRole::Vivian => Room::Vivian,
     };
     let mut bg = RgbImage::from_pixel(SIZE.0, SIZE.1, Rgb(INK));
-    imageops::replace(&mut bg, room.plate()?, 0, 0);
+    // All registered plates are already the canvas width, packed RGB with no stride gap.
+    let plate = room.plate()?.as_raw();
+    bg.as_mut()[..plate.len()].copy_from_slice(plate);
     let mut layers = Vec::new();
     let mut badges = Vec::new();
     for (desk, slot) in room.stations().iter().enumerate() {
@@ -331,11 +343,19 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
     paint_text(&mut bg, &nav, NAV_WIDTH + 12, y + 2, 20., PAPER);
     paint_text(
         &mut bg,
-        "Tab agents · Shift+S chats",
-        NAV_WIDTH + 12,
+        PANEL_SHORTCUTS,
+        RAIL_SHORTCUT_X,
         y + (RAIL / 2) as i32,
-        16.,
+        RAIL_SHORTCUT_FONT,
         [176, 190, 190],
+    );
+    paint_text(
+        &mut bg,
+        POPUP_SHORTCUT,
+        popup_label_x(),
+        y + (RAIL / 2) as i32,
+        RAIL_SHORTCUT_FONT,
+        BRASS,
     );
     let live = frame.actors.iter().filter(|a| !a.resident).count();
     let residents = frame.actors.len() - live;
@@ -375,7 +395,7 @@ pub(super) fn viewport(w: u32, h: u32) -> (u32, u32, u32, u32) {
     ((w - vw) / 2, (h - vh) / 2, vw, vh)
 }
 
-pub(super) fn nav_at(w: u32, h: u32, x: f64, y: f64) -> Option<Nav> {
+fn rail_point(w: u32, h: u32, x: f64, y: f64) -> Option<(f64, f64)> {
     let (l, t, vw, vh) = viewport(w, h);
     if vw == 0 || vh == 0 {
         return None;
@@ -385,6 +405,19 @@ pub(super) fn nav_at(w: u32, h: u32, x: f64, y: f64) -> Option<Nav> {
     if !(f64::from(CANVAS.1)..f64::from(SIZE.1)).contains(&ny) {
         return None;
     }
+    Some((nx, ny))
+}
+
+pub(super) fn popup_at(w: u32, h: u32, x: f64, y: f64) -> bool {
+    rail_point(w, h, x, y).is_some_and(|(nx, ny)| {
+        let left = f64::from(popup_label_x());
+        let right = left + f64::from(aa_text::text_width(POPUP_SHORTCUT, RAIL_SHORTCUT_FONT));
+        ny >= f64::from(CANVAS.1 + RAIL / 2) && (left..right).contains(&nx)
+    })
+}
+
+pub(super) fn nav_at(w: u32, h: u32, x: f64, y: f64) -> Option<Nav> {
+    let (nx, ny) = rail_point(w, h, x, y)?;
     if (0.0..f64::from(NAV_WIDTH)).contains(&nx) {
         Some(if ny < f64::from(CANVAS.1 + RAIL / 2) {
             Nav::Up
@@ -549,6 +582,11 @@ mod tests {
     }
     #[test]
     fn letterboxing_never_crops_the_controls_or_treats_matte_as_a_button() {
+        let popup_x = f64::from(popup_label_x() + 3);
+        let popup_y = f64::from(CANVAS.1 + RAIL / 2 + 1);
+        assert!(popup_at(SIZE.0, SIZE.1, popup_x, popup_y));
+        assert!(!popup_at(SIZE.0, SIZE.1, popup_x, popup_y - 5.));
+        assert!(!popup_at(SIZE.0, SIZE.1, popup_x - 8., popup_y));
         assert_eq!(viewport(SIZE.0, SIZE.1), (0, 0, SIZE.0, SIZE.1));
         assert_eq!(nav_at(1200, 764, 56., 730.), Some(Nav::Up));
         assert_eq!(nav_at(1200, 764, 56., 750.), Some(Nav::Down));

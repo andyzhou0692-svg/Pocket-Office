@@ -24,7 +24,7 @@ pub struct Cli {
 /// The source-input flags shared VERBATIM by `run` and `floating` (the two
 /// commands that wire sources → reducer → renderer). Flattened in via
 /// `#[command(flatten)]` so the four flags can't drift between the two commands.
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub struct SourceArgs {
     /// 200West: regular office. Waterfront: terminal palette in run; single-chat Codex studio in floating.
     #[arg(long, value_enum)]
@@ -98,6 +98,13 @@ pub enum Cmd {
         #[arg(long)]
         status: bool,
     },
+    /// Open Vivian's compact companion; press O to switch to the full office.
+    Popup {
+        #[command(subcommand)]
+        action: Option<PopupAction>,
+        #[arg(long, hide = true)]
+        codex_event: bool,
+    },
     /// Validate a custom sprite pack directory.
     ValidatePack {
         /// Path to the pack directory (must contain pack.toml).
@@ -169,6 +176,14 @@ pub enum Cmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum PopupAction {
+    /// Opt in to the separate, read-only Codex approval observer.
+    ConnectCodex,
+    /// Remove only the popup's opt-in Codex observer.
+    DisconnectCodex,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum SourcesAction {
     /// Make the connected set EXACTLY these ids (declarative — everything else
     /// disconnects). Backs the Raycast multi-select checkbox-form. `--json` is
@@ -223,6 +238,20 @@ impl Cli {
             session: None,
         });
         (level, cmd)
+    }
+}
+
+#[cfg(test)]
+mod companion_command_tests {
+    use super::*;
+    #[test]
+    fn popup_is_an_explicit_small_window_not_the_startup_default() {
+        let popup = Cli::try_parse_from(["pocket-office", "popup"]);
+        assert!(popup.is_ok(), "popup must be a shipped command: {popup:?}");
+        let (_, default) = Cli::try_parse_from(["pocket-office"])
+            .unwrap()
+            .cmd_or_default();
+        assert!(matches!(default, Cmd::Floating { .. }));
     }
 }
 

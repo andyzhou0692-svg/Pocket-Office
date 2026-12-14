@@ -105,16 +105,25 @@ reason. No partial override set is rendered.
 ## Themes
 
 `pocket-office` and `pocket-office floating` open the same illustrated,
-multi-session 200West office. Resizing the window scales the room without
+multi-session 200West office. The regular illustrated office starts fullscreen;
+**F** or **F11** toggles fullscreen in the room, and **Esc** leaves fullscreen.
+Fullscreen does not overwrite your saved windowed size. Resizing the window scales the room without
 adding or removing desks. Use **↑/↓** or the on-screen elevator to change floors,
 from trading through the ordinary office to Vivian’s executive gallery. **←/→**
 only changes rooms on the same floor. If more than seven coworkers are idle on one page, the extras appear on
 another page; active and waiting sessions aren't subject to that limit.
 
 Ambient conversations appear above coworkers who meet. **Tab** opens the live
-agent tree. **Shift+S** opens the same local Skills and Chats browser as in the
-terminal; **Esc** returns to the office. Chat history and ambient dialogue are
+agent tree. **s** opens Skills and **Shift+S** opens Chats in the local dashboard.
+**Esc** backs out of a panel. Chat history and ambient dialogue are
 separate: opening the browser does not make the coworkers speak.
+
+**O** switches between the office and the compact Vivian companion. To start
+directly in the companion use `pocket-office popup`; if the office is already
+open, switch from inside that window. Both views share the office runtime.
+The companion keeps its pin and focus timer when switching, and only reports
+approval requests; it cannot grant them. The optional Codex approval observer
+requires explicit setup and is never installed by switching views.
 
 On first launch, the window shows how to connect your coding tools. Close the
 window, run `pocket-office run` in a terminal and choose the sources to connect.

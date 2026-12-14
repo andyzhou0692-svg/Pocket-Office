@@ -10,6 +10,17 @@ use pixtuoid::{config, doctor, floating, init_pack, install, runtime, setup, sou
 fn main() -> Result<()> {
     crash::install_crash_hook();
     let (log_level, cmd) = Cli::parse().cmd_or_default();
+    if matches!(
+        cmd,
+        Cmd::Popup {
+            codex_event: true,
+            ..
+        }
+    ) {
+        // The optional hook must not log, inspect sessions or bootstrap the office.
+        floating::forward_companion_event();
+        return Ok(());
+    }
 
     // The terminal `run` TUI is the only command that paints the pixel-art canvas:
     // --headless is a text summary, `doctor`/`sources` are plain output, and
@@ -122,6 +133,14 @@ fn main() -> Result<()> {
             codex_sessions_root,
             status,
         } => floating::run_waterfront(session, codex_sessions_root, status),
+        Cmd::Popup { action, .. } => {
+            use pixtuoid::cli::PopupAction;
+            match action {
+                Some(PopupAction::ConnectCodex) => floating::configure_companion_observer(true),
+                Some(PopupAction::DisconnectCodex) => floating::configure_companion_observer(false),
+                None => floating::run_popup(build_run_config(SourceArgs::default(), None, false)?),
+            }
+        }
         Cmd::ValidatePack { pack_dir } => validate::validate_pack(&pack_dir),
         Cmd::InitPack { dest, force } => init_pack::init_pack(&dest, force),
         Cmd::Doctor => doctor::run(&logging::log_file_path()).map(|report| print!("{report}")),

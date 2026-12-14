@@ -516,6 +516,10 @@ pub(crate) struct Monitor {
 }
 
 impl Monitor {
+    pub(crate) fn tab_label(&self) -> &'static str {
+        TABS[self.panel.tab]
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture_chats(snapshot: &str) -> Self {
         let mut m = Self::new(StartTab::Chats);
@@ -576,9 +580,13 @@ impl Monitor {
         }
     }
 
-    pub(crate) fn tick(&mut self) {
+    /// Reports arrival of new panel data so the desktop need not repaint a
+    /// Retina-sized panel while its background reads are still pending.
+    pub(crate) fn tick(&mut self) -> bool {
+        let mut changed = false;
         if let Some((period, result)) = self.snapshot.take() {
             self.receive_snapshot(period, result);
+            changed = true;
         }
         if Instant::now() >= self.refresh_at {
             let period = self.panel.period;
@@ -586,6 +594,7 @@ impl Monitor {
         }
         if let Some((key, result)) = self.excerpts.take() {
             self.panel.apply_preview(&key, result);
+            changed = true;
         }
         if let Some(key) = self.preview_key().map(str::to_owned) {
             self.excerpts.start(move || {
@@ -597,6 +606,7 @@ impl Monitor {
                 (key, result)
             });
         }
+        changed
     }
 
     pub(crate) fn draw(&self, frame: &mut Frame<'_>) {
@@ -764,6 +774,31 @@ mod tests {
         );
         assert!(rendered(&m).contains("No matching rows"));
         assert!(!rendered(&m).contains("offline"));
+    }
+
+    #[test]
+    fn desktop_repaints_when_snapshot_or_excerpt_arrives_but_not_while_waiting() {
+        let mut m = Monitor::new(StartTab::Chats);
+        let (snapshot, rx) = mpsc::channel();
+        m.snapshot.result = Some(rx);
+        assert!(!m.tick());
+        snapshot
+            .send((0, Err(io::ErrorKind::ConnectionRefused.into())))
+            .unwrap();
+        assert!(m.tick());
+        assert!(!m.tick());
+        m.panel.preview = Some(ChatPreview {
+            title: "Example".into(),
+            key: Some("key".into()),
+            body: PreviewBody::Loading,
+        });
+        let (preview, rx) = mpsc::channel();
+        m.excerpts.result = Some(rx);
+        assert!(!m.tick());
+        preview.send(("key".into(), messages())).unwrap();
+        assert!(m.tick());
+        assert!(rendered(&m).contains("Question?"));
+        assert!(!m.tick());
     }
 
     #[test]

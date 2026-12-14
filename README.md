@@ -47,7 +47,9 @@ Launch it:
 pocket-office
 ```
 
-This opens the illustrated office on the trading floor. Press **↑** to ride up through the office to Vivian’s executive room, and **↓** to come back down. Coworkers’ conversations appear above the speaker. Press **Tab** for the agent tree, **Shift+S** for Skills and Chats, and **Esc** to return to the room. No space bar or theme flag is needed.
+This opens the illustrated office fullscreen on the trading floor. **↑/↓** ride the elevator, **Tab** opens the live agent tree, **s** opens Skills, and **Shift+S** opens Chats. **Esc** backs out of a panel. From the room, **F** toggles fullscreen.
+
+Press **O** in the office to switch to Vivian’s small always-on-top popup. Press **O** again to return to the full office without restarting your session tracking. To start in the popup instead, run `pocket-office popup`. In the popup, **A** shows approvals, **P** edits your pin, and **F** controls the focus timer. While typing a pin, Enter saves it; letters are text, not window shortcuts.
 
 On your first launch, close the graphical window before opening `pocket-office run`. Press `s` to connect the agent tools you use, quit with `q`, then reopen `pocket-office`. The terminal and graphical offices use the same local connection, so run one at a time. Your existing connections and names carry over. `pocket-office floating` also opens the graphical office.
 

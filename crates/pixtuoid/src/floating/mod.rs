@@ -2,6 +2,7 @@
 //! and floor simulation. The stock window composites registered Waterfront illustrations;
 //! custom sprite packs retain their own pixel painter. All window code stays in the binary.
 
+mod companion;
 mod geometry;
 mod illustrated;
 mod illustrated_cast;
@@ -61,14 +62,37 @@ pub fn run(mut cfg: RunConfig) -> Result<()> {
         View::Office {
             pack: Box::new(pack),
             custom,
+            popup: false,
         },
     )
+}
+
+/// The compact and full office share one event loop, reducer and hook socket.
+pub fn run_popup(cfg: RunConfig) -> Result<()> {
+    let pack = pixtuoid_scene::embedded_pack::load_sprite_pack(None)?;
+    run_with_view(
+        cfg,
+        View::Office {
+            pack: Box::new(pack),
+            custom: false,
+            popup: true,
+        },
+    )
+}
+
+pub fn configure_companion_observer(enable: bool) -> Result<()> {
+    companion::configure_observer(enable)
+}
+
+pub fn forward_companion_event() {
+    companion::forward_event();
 }
 
 enum View {
     Office {
         pack: Box<pixtuoid_core::sprite::format::Pack>,
         custom: bool,
+        popup: bool,
     },
     OriginalArt {
         session: Option<String>,
@@ -150,7 +174,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         projects_root,
         codex_sessions_root,
         Some(presence_tx.clone()),
-    ))?;
+    )).context("starting the office: if Pocket Office is already open, press O in that window to switch between the office and popup")?;
     // Enter the runtime on the main thread so the source set's internal `tokio::spawn`s
     // (presence watch, source manager) have a runtime context. The endpoint is already
     // claimed above, before the window event loop or renderer is constructed.
@@ -205,7 +229,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         });
     }
 
-    let (pack, custom) = match view {
+    let (pack, custom, popup) = match view {
         View::OriginalArt { session, root } => {
             return waterfront::show_regular_office(
                 scene_rx,
@@ -214,7 +238,11 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
                 root,
             );
         }
-        View::Office { pack, custom } => (*pack, custom),
+        View::Office {
+            pack,
+            custom,
+            popup,
+        } => (*pack, custom, popup),
     };
     let mut builder = EventLoop::<FloatingEvent>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -250,10 +278,11 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         floor_caps,
         first_run,
     );
+    app.start_in_popup(popup);
     event_loop
         .run_app(&mut app)
         .context("running the floating window event loop")?;
-    Ok(())
+    app.finish()
 }
 
 #[cfg(test)]

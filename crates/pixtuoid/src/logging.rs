@@ -36,6 +36,10 @@ fn destination(cmd: &Cmd, level: LogLevel) -> Destination {
             _ => Destination::Silent,
         },
         Cmd::Floating { .. }
+        | Cmd::Popup {
+            action: None,
+            codex_event: false,
+        }
         | Cmd::Run {
             headless: false, ..
         } => Destination::File,

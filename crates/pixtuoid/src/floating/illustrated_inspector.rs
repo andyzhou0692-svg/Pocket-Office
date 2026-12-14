@@ -12,6 +12,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
+use std::sync::{Arc, Weak};
 use winit::keyboard::{Key, NamedKey};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -26,6 +27,18 @@ pub(super) struct Inspector {
     view: View,
     tree: DashboardUi,
     monitor: Monitor,
+    cached: Option<PanelFrame>,
+}
+
+struct PanelFrame {
+    view: View,
+    scale: f64,
+    // Identity only: the cache must not keep a reducer snapshot or chat record alive.
+    scene: Weak<SceneState>,
+    // The reducer publishes even on an idle sweep. Compare just the visible
+    // agent cells in that case; never keep a second buffer of chat text.
+    agent_cells: Option<Buffer>,
+    image: RgbImage,
 }
 
 impl Default for Inspector {
@@ -34,6 +47,7 @@ impl Default for Inspector {
             view: View::Office,
             tree: DashboardUi::default(),
             monitor: Monitor::new(StartTab::Chats),
+            cached: None,
         }
     }
 }
@@ -58,18 +72,25 @@ impl Inspector {
     pub(super) fn title(&self) -> Option<&'static str> {
         match self.view {
             View::Office => None,
-            View::Agents => Some("Pocket Office · Agents"),
-            View::Monitor => Some("Pocket Office · Chats"),
+            View::Agents => Some("Agents"),
+            View::Monitor => Some(self.monitor.tab_label()),
         }
     }
 
     pub(super) fn key(&mut self, key: &Key, scene: &SceneState) -> bool {
+        // Closing a panel, changing the selection, or editing a search must
+        // release its previous pixels even if no later redraw is delivered.
+        self.cached = None;
         let Some(key) = input(key) else {
             return self.view != View::Office;
         };
         match self.view {
             View::Office => match key {
                 KeyCode::Tab => self.view = View::Agents,
+                KeyCode::Char('s') => {
+                    self.monitor.reset(StartTab::Skills);
+                    self.view = View::Monitor;
+                }
                 KeyCode::Char('S') => self.view = View::Monitor,
                 _ => return false,
             },
@@ -81,7 +102,11 @@ impl Inspector {
             }
             View::Agents => match key {
                 KeyCode::Esc | KeyCode::Tab | KeyCode::Char('q') => self.view = View::Office,
-                KeyCode::Char('s' | 'S') => self.view = View::Monitor,
+                KeyCode::Char('s') => {
+                    self.monitor.reset(StartTab::Skills);
+                    self.view = View::Monitor;
+                }
+                KeyCode::Char('S') => self.view = View::Monitor,
                 _ => {
                     let rows = dashboard::build_dashboard_rows(scene, &self.tree.folds);
                     let selected = dashboard::reanchor_selection(&rows, self.tree.selected);
@@ -112,10 +137,46 @@ impl Inspector {
 
     pub(super) fn render(
         &mut self,
+        scene: &Arc<SceneState>,
+        size: (u32, u32),
+        scale: f64,
+    ) -> &RgbImage {
+        let changed = self.view == View::Monitor && self.monitor.tick();
+        let cached = self.cached.take().filter(|frame| {
+            frame.view == self.view && frame.image.dimensions() == size && frame.scale == scale
+        });
+        let agents = self.view == View::Agents;
+        let frame = match cached {
+            Some(frame) if !changed && (!agents || frame.scene.as_ptr() == Arc::as_ptr(scene)) => {
+                frame
+            }
+            cached => {
+                let (term, cell, px) = self.text_grid(scene, size, scale);
+                let cells = term.backend().buffer();
+                let mut frame = cached
+                    .filter(|f| agents && f.agent_cells.as_ref() == Some(cells))
+                    .unwrap_or_else(|| PanelFrame {
+                        view: self.view,
+                        scale,
+                        scene: Weak::new(),
+                        agent_cells: agents.then(|| cells.clone()),
+                        image: rasterize(cells, size, cell, px),
+                    });
+                if agents {
+                    frame.scene = Arc::downgrade(scene);
+                }
+                frame
+            }
+        };
+        &self.cached.insert(frame).image
+    }
+
+    fn text_grid(
+        &mut self,
         scene: &SceneState,
         (w, h): (u32, u32),
         scale: f64,
-    ) -> RgbImage {
+    ) -> (Terminal<TestBackend>, (u32, u32), f32) {
         // Size text in logical window pixels, like a terminal font. Compact
         // windows reflow the actual widget rather than downsampling tiny text.
         const FONT_LOGICAL: f32 = 18.;
@@ -128,16 +189,13 @@ impl Inspector {
         );
         let mut term =
             Terminal::new(TestBackend::new(cols, rows)).unwrap_or_else(|never| match never {});
-        if self.view == View::Monitor {
-            self.monitor.tick();
-        }
         term.draw(|f| match self.view {
             View::Agents => self.draw_tree(f, scene),
             View::Monitor => self.monitor.draw(f),
             View::Office => {}
         })
         .unwrap_or_else(|never| match never {});
-        rasterize(term.backend().buffer(), (w, h), (cw, ch), px)
+        (term, (cw, ch), px)
     }
 
     fn draw_tree(&mut self, f: &mut Frame<'_>, scene: &SceneState) {
@@ -260,8 +318,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn static_inspector_reuses_pixels_but_input_scale_size_and_new_agents_invalidate() {
+        use std::sync::Arc;
+        let scene = Arc::new(SceneState::uniform(4));
+        let mut ui = Inspector::default();
+        ui.key(&Key::Named(NamedKey::Tab), &scene);
+        const MARK: Rgb<u8> = Rgb([11, 12, 13]);
+        for (sz, scale) in [((600, 360), 1.), ((600, 360), 2.), ((520, 340), 2.)] {
+            assert_ne!(ui.render(&scene, sz, scale).get_pixel(0, 0), &MARK);
+            ui.cached.as_mut().unwrap().image.put_pixel(0, 0, MARK);
+            assert_eq!(ui.render(&scene, sz, scale).get_pixel(0, 0), &MARK);
+        }
+        let mut new_scene = Arc::new(SceneState::uniform(8));
+        // A fresh allocation by the 1-Hz reducer sweep need not change any pixels.
+        assert_eq!(ui.render(&new_scene, (520, 340), 2.).get_pixel(0, 0), &MARK);
+        let mut reducer = pixtuoid_core::Reducer::new();
+        reducer.apply(
+            Arc::make_mut(&mut new_scene),
+            pixtuoid_core::AgentEvent::SessionStart {
+                agent_id: pixtuoid_core::AgentId::from_parts("codex", "new"),
+                source: "codex".into(),
+                session_id: "new".into(),
+                cwd: "/fixture".into(),
+                parent_id: None,
+            },
+            std::time::SystemTime::UNIX_EPOCH,
+            pixtuoid_core::Transport::Hook,
+        );
+        assert_ne!(ui.render(&new_scene, (520, 340), 2.).get_pixel(0, 0), &MARK);
+        ui.key(&Key::Named(NamedKey::ArrowLeft), &new_scene);
+        assert!(ui.cached.is_none());
+        ui.render(&new_scene, (520, 340), 2.);
+        ui.key(&Key::Named(NamedKey::Escape), &new_scene);
+        assert!(ui.cached.is_none(), "never retain a closed inspector frame");
+    }
+
+    #[test]
     fn existing_chat_list_paints_at_desktop_and_compact_window_sizes() {
-        let scene = SceneState::uniform(4);
+        let scene = Arc::new(SceneState::uniform(4));
         let mut ui = Inspector {
             monitor: Monitor::fixture_chats(
                 r#"{
@@ -282,6 +376,37 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    #[ignore = "manual release timing: unchanged fullscreen agent panel, excluding surface presentation"]
+    fn time_fullscreen_panel_repaint_and_reuse() {
+        use std::{hint::black_box, time::Instant};
+        let scene = Arc::new(SceneState::uniform(8));
+        let mut ui = Inspector::default();
+        ui.key(&Key::Named(NamedKey::Tab), &scene);
+        let size = (3024, 1964);
+        let scale = 2.;
+        let original_paint = |ui: &mut Inspector| {
+            let (term, cell, px) = ui.text_grid(&scene, size, scale);
+            rasterize(term.backend().buffer(), size, cell, px)
+        };
+        let baseline = original_paint(&mut ui);
+        assert_eq!(ui.render(&scene, size, scale), &baseline);
+        drop(baseline);
+        let from = Instant::now();
+        for _ in 0..20 {
+            black_box(original_paint(&mut ui));
+        }
+        let repaint = from.elapsed() / 20;
+        let from = Instant::now();
+        for _ in 0..1000 {
+            black_box(ui.render(black_box(&scene), size, scale));
+        }
+        eprintln!(
+            "Retina agent panel raster: {repaint:?}; unchanged cached frame: {:?}",
+            from.elapsed() / 1000
+        );
     }
 
     #[test]
@@ -335,7 +460,7 @@ mod tests {
         ui.key(&Key::Named(NamedKey::ArrowRight), &scene);
         assert!(read(&mut ui, &scene, &mut term).contains("Desk artist"));
         if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
-            ui.render(&scene, (720, 420), 1.)
+            ui.render(&Arc::new(scene), (720, 420), 1.)
                 .save(std::path::PathBuf::from(dir).join("agent-tree.png"))
                 .unwrap();
         }
@@ -346,14 +471,18 @@ mod tests {
         let scene = SceneState::uniform(4);
         let mut ui = Inspector::default();
         assert!(!ui.key(&Key::Named(NamedKey::ArrowUp), &scene));
-        assert!(!ui.key(&Key::Character("s".into()), &scene));
+        assert!(ui.key(&Key::Character("s".into()), &scene));
+        assert_eq!(ui.title(), Some("Skills"));
+        assert!(ui.key(&Key::Named(NamedKey::ArrowRight), &scene));
+        assert_eq!(ui.title(), Some("Chats"));
+        assert!(ui.key(&Key::Named(NamedKey::Escape), &scene));
         assert!(ui.key(&Key::Named(NamedKey::Tab), &scene));
-        assert_eq!(ui.title(), Some("Pocket Office · Agents"));
+        assert_eq!(ui.title(), Some("Agents"));
         assert!(ui.key(&Key::Named(NamedKey::ArrowUp), &scene));
         assert!(ui.key(&Key::Named(NamedKey::Escape), &scene));
         assert_eq!(ui.title(), None);
         assert!(ui.key(&Key::Character("S".into()), &scene));
-        assert_eq!(ui.title(), Some("Pocket Office · Chats"));
+        assert_eq!(ui.title(), Some("Chats"));
         assert!(ui.key(&Key::Named(NamedKey::Escape), &scene));
         assert_eq!(ui.title(), None);
     }

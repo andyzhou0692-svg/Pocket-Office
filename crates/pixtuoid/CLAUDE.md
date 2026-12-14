@@ -22,6 +22,9 @@ gallery), registered desk and walking cels, and a
 floor switcher at native resolution. `floating/illustrated_stage.rs` projects the
 ordinary reducer, cast and floor simulation; `illustrated.rs` draws the frame.
 The fixed native canvas is fitted to the window; resize never changes seats.
+The regular office starts fullscreen after establishing its restore rectangle.
+Its compact companion (`popup` or **O**) shares the event loop and source runtime;
+switching does not restart tracking, clear the pin, or reset the timer.
 The vertical elevator moves between floors, and horizontal paging is limited
 to the selected floor. Ambient speech comes from the shared floor simulation.
 The desktop inspector reuses the agent tree and the local Skills/Chats browser.
@@ -313,7 +316,7 @@ src/
 │                         .lock file is deliberately never unlinked, and even a no-op
 │                         re-install creates it: the lock must be taken BEFORE the read
 │                         that detects "nothing changed".)
-├── floating/           `pocket-office floating` — the always-on-top DESKTOP WINDOW (winit + softbuffer,
+├── floating/           `pocket-office floating` — the graphical DESKTOP OFFICE (winit + softbuffer,
 │                       binary-only; pixtuoid-core stays window-free, invariant #1). ALL floating-only source
 │                       lives here: mod.rs (run: reuses the SAME pipeline as the TUI — build_source_set [the
 │                       ONE source-construction site] + reducer_task, both relaxed to pub(crate) — it briefly
@@ -329,7 +332,9 @@ src/
 │                       (NOT the old 8px pixtuoid_scene::font — that pixelated), blitted at NATIVE surface res
 │                       POST-upscale with a near-black drop-shadow so the crisp caption reads over the chunky office),
 │                       window.rs (FloatingApp ApplicationHandler: the illustrated path fits the whole room
-│                       with its controls and ticks at 10fps. Only the frameless custom-pack path renders at a
+│                       with its controls and targets 30 animation updates/sec. The illustrated blitter writes
+│                       magnified pixels directly to the surface; reductions keep the triangle filter.
+│                       Only the frameless custom-pack path renders at a
 │                       DOWNSCALED buffer [~window/SCALE, OFFICE_TARGET_H≈180] then nearest-neighbor UPSCALES —
 │                       a 1:1 blit renders 8×12 sprites unreadably tiny; ~30fps tick WHILE agents OR a live gateway
 │                       daemon (the OpenClaw lobster — a time-driven wandering mascot in scene.daemons, Idle/Busy/
