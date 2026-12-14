@@ -38,6 +38,7 @@ pub(crate) enum FloatingEvent {
 /// capacity atomics it keeps in sync with the rendered office.
 pub(crate) struct FloatingApp {
     illustrated: Option<super::illustrated_stage::Stage>,
+    first_run: bool,
     epoch: Instant,
     title: String,
     cfg: FloatingConfig,
@@ -83,6 +84,7 @@ impl FloatingApp {
         visual_coworker_names: BTreeMap<String, String>,
         scene_rx: watch::Receiver<Arc<SceneState>>,
         floor_caps: Arc<[AtomicUsize; MAX_FLOORS]>,
+        first_run: bool,
     ) -> Self {
         Self {
             illustrated: (!custom).then(|| {
@@ -92,6 +94,7 @@ impl FloatingApp {
                     pack.clone(),
                 )
             }),
+            first_run,
             epoch: Instant::now(),
             title: String::new(),
             cfg,
@@ -130,10 +133,7 @@ impl FloatingApp {
         }
     }
 
-    /// Render the latest scene to a DOWNSCALED office buffer, then nearest-neighbor
-    /// upscale it into the window. The pixel-art office is tiny at 1:1 (8×12 sprites),
-    /// so a native blit looks sparse + miniature; rendering at ~1/SCALE and blowing it
-    /// back up keeps the sprites chunky + legible, like the TUI's half-block view.
+    /// Fit the authored rooms to the window, or upscale the smaller custom-pack sprites.
     fn redraw(&mut self) {
         // Clone the Rc to release the `self.window` borrow before touching `self.surface`.
         let Some(window) = self.window.clone() else {
@@ -146,19 +146,22 @@ impl FloatingApp {
         };
         if let Some(stage) = self.illustrated.as_mut() {
             let frame = stage.frame(&self.scene_rx.borrow(), SystemTime::now(), self.theme);
-            let title = format!("Pocket Office · {}", super::illustrated::caption(&frame));
+            let title = super::illustrated::window_title(&frame, self.first_run);
             if self.title != title {
                 window.set_title(&title);
                 self.title = title;
             }
-            let image =
-                match super::illustrated::render(&frame, self.epoch.elapsed().as_millis() as u64) {
-                    Ok(img) => img,
-                    Err(e) => {
-                        tracing::error!("illustrated office: {e:#}");
-                        return;
-                    }
-                };
+            let image = match super::illustrated::render(
+                &frame,
+                self.epoch.elapsed().as_millis() as u64,
+                self.first_run,
+            ) {
+                Ok(img) => img,
+                Err(e) => {
+                    tracing::error!("illustrated office: {e:#}");
+                    return;
+                }
+            };
             let Some(surface) = self.surface.as_mut() else {
                 return;
             };
@@ -173,7 +176,7 @@ impl FloatingApp {
                 return;
             }
             dst.fill(0x16232b);
-            // Lanczos filtering on reduction preserves lettering and fine brush marks.
+            // Filter when reducing to preserve lettering and fine brush marks.
             // Magnification deliberately retains the original Waterfront pixel edges.
             let scaled;
             let img = if (w, h) == image.dimensions() {

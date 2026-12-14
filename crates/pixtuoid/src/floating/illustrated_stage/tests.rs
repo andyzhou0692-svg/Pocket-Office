@@ -92,6 +92,140 @@ fn mixed_real_sessions_remain_reachable_even_over_the_idle_cast_cap() {
 }
 
 #[test]
+fn eighth_idle_keeps_the_same_desk_on_a_reachable_overflow_page() {
+    let mut scene = SceneState::uniform(16);
+    let mut reducer = Reducer::new();
+    let mut stage = stage();
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let chairs = Room::Trading.stations().len();
+    let ids: Vec<_> = (0..chairs)
+        .map(|i| real(&mut scene, &mut reducer, "codex", &format!("idle-{i}")))
+        .collect();
+    let last = ids[chairs - 1];
+    let first = stage.frame(&scene, now(), theme);
+    assert_eq!(first.pages, 2);
+    assert_eq!(first.actors.len(), 7);
+    assert!(first
+        .actors
+        .iter()
+        .all(|a| a.state == State::Idle && !a.resident));
+    stage.navigate(true);
+    let second = stage.frame(&scene, now(), theme);
+    assert_eq!(second.role, DisplayFloorRole::Trading);
+    assert_eq!(second.page, 1);
+    assert_eq!(second.actors.len(), 1);
+    let actor = &second.actors[0];
+    assert_eq!(
+        (actor.id, actor.desk, actor.state),
+        (last, chairs - 1, State::Idle)
+    );
+    assert!(!actor.resident);
+
+    reducer.apply(
+        &mut scene,
+        AgentEvent::Waiting {
+            agent_id: last,
+            reason: "approval".into(),
+        },
+        now(),
+        Transport::Hook,
+    );
+    let reunited = stage.frame(&scene, now(), theme);
+    assert_eq!((reunited.page, reunited.pages), (0, 1));
+    assert_eq!(reunited.actors.len(), chairs);
+    assert!(reunited
+        .actors
+        .iter()
+        .any(|a| a.id == last && a.state == State::Waiting));
+}
+
+#[test]
+fn collapsing_a_later_overflow_keeps_the_view_with_its_own_desk_block() {
+    let chairs = Room::Trading.stations().len();
+    let mut scene = SceneState::uniform(2 * chairs);
+    let mut reducer = Reducer::new();
+    let ids: Vec<_> = (0..2 * chairs)
+        .map(|i| real(&mut scene, &mut reducer, "codex", &format!("idle-{i}")))
+        .collect();
+    let last = ids[2 * chairs - 1];
+    let mut stage = stage();
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let first = stage.frame(&scene, now(), theme);
+    assert_eq!(first.pages, 4);
+    for _ in 1..first.pages {
+        stage.navigate(true);
+    }
+    let overflow = stage.frame(&scene, now(), theme);
+    assert_eq!(
+        (overflow.role, overflow.page),
+        (DisplayFloorRole::Trading, 3)
+    );
+    assert!(overflow.actors.iter().any(|a| a.id == last));
+
+    reducer.apply(
+        &mut scene,
+        AgentEvent::Waiting {
+            agent_id: last,
+            reason: "approval".into(),
+        },
+        now(),
+        Transport::Hook,
+    );
+    let working_room = stage.frame(&scene, now(), theme);
+    assert_eq!(
+        (working_room.role, working_room.page),
+        (DisplayFloorRole::Trading, 2)
+    );
+    assert!(working_room
+        .actors
+        .iter()
+        .any(|a| a.id == last && a.state == State::Waiting && a.desk == chairs - 1));
+}
+
+#[test]
+fn completed_worker_walks_out_stays_out_and_returns_on_live_work() {
+    let mut scene = SceneState::uniform(16);
+    let id = real(&mut scene, &mut Reducer::new(), "codex", "finishes");
+    let mut stage = stage();
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let work = ActivityState::Waiting {
+        reason: "approval".into(),
+    };
+    scene.agents.get_mut(&id).unwrap().state = work.clone();
+    let state = |frame: StageFrame| {
+        frame
+            .actors
+            .into_iter()
+            .find(|a| a.id == id)
+            .map(|a| a.state)
+    };
+    assert_eq!(
+        state(stage.frame(&scene, now(), theme)),
+        Some(State::Waiting)
+    );
+
+    let finished = now() + Duration::from_secs(1);
+    scene.agents.get_mut(&id).unwrap().state = ActivityState::Idle;
+    assert_eq!(
+        state(stage.frame(&scene, finished, theme)),
+        Some(State::Exiting)
+    );
+    let gone =
+        finished + pixtuoid_core::state::reducer::EXIT_GRACE_WINDOW + Duration::from_millis(1);
+    assert_eq!(state(stage.frame(&scene, gone, theme)), None);
+    assert_eq!(
+        state(stage.frame(&scene, gone + Duration::from_secs(1), theme)),
+        None
+    );
+    assert!(scene.agents[&id].exiting_at.is_none());
+    scene.agents.get_mut(&id).unwrap().state = work;
+    assert_eq!(
+        state(stage.frame(&scene, gone + Duration::from_secs(2), theme)),
+        Some(State::Waiting)
+    );
+}
+
+#[test]
 fn background_residents_are_labeled_and_never_report_tool_activity() {
     let mut stage = stage();
     let scene = SceneState::uniform(16);
@@ -110,6 +244,44 @@ fn background_residents_are_labeled_and_never_report_tool_activity() {
     assert_eq!(executive.actors.len(), 1);
     assert!(executive.actors[0].resident);
     assert_eq!(executive.actors[0].state, State::Idle);
+}
+
+#[test]
+fn cold_office_residents_start_in_their_own_chairs_then_wander() {
+    let mut stage = stage();
+    let scene = SceneState::uniform(16);
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let opened = now();
+    let first = stage.frame(&scene, opened, theme);
+    let seats: HashSet<_> = first.actors.iter().map(|a| a.desk).collect();
+    assert_eq!(seats.len(), IDLE_PER_PAGE);
+    assert_eq!(first.actors.len(), seats.len());
+    for a in &first.actors {
+        assert!(a.resident && a.state == State::Idle);
+        assert_eq!(a.at, Room::Trading.stations()[a.desk].feet());
+        assert!(matches!(
+            a.action,
+            Action::Sit | Action::Coffee | Action::Sleep
+        ));
+    }
+    let cycle = first
+        .actors
+        .iter()
+        .map(|a| pixtuoid_scene::pose::est_wander_cycle_ms(a.id))
+        .max()
+        .unwrap();
+    let walks = (1..=Duration::from_millis(2 * cycle).as_secs()).any(|s| {
+        let frame = stage.frame(&scene, opened + Duration::from_secs(s), theme);
+        frame.actors.iter().any(|a| {
+            a.resident
+                && matches!(a.action, Action::Walk { .. })
+                && a.at != Room::Trading.stations()[a.desk].feet()
+        })
+    });
+    assert!(
+        walks,
+        "residents still take their ordinary staggered breaks"
+    );
 }
 
 #[test]
@@ -172,7 +344,9 @@ fn only_an_observed_gateway_moves_across_the_carpet_and_pauses() {
 }
 
 #[test]
-fn desk_work_permission_and_seated_drink_use_their_own_chair_socket() {
+fn regular_office_frame_paints_work_permission_and_drink_at_their_own_desks() {
+    use super::super::illustrated::render;
+
     let mut stage = stage();
     let mut scene = SceneState::uniform(16);
     let mut reducer = Reducer::new();
@@ -202,7 +376,10 @@ fn desk_work_permission_and_seated_drink_use_their_own_chair_socket() {
     let slot = scene.agents.get_mut(&alex).unwrap();
     slot.label = "Alex".into();
     slot.state_started_at = tick;
-    let f = stage.frame(&scene, tick, &pixtuoid_scene::theme::GOLDMAN);
+    let mut f = stage.frame(&scene, tick, &pixtuoid_scene::theme::GOLDMAN);
+    assert_eq!(f.role, DisplayFloorRole::Trading);
+    let occupied = render(&f, 0, false).unwrap();
+    let mut desks = Vec::new();
     for (id, state, action) in [
         (worker, State::Active, Action::Work),
         (waiter, State::Waiting, Action::Sit),
@@ -210,7 +387,29 @@ fn desk_work_permission_and_seated_drink_use_their_own_chair_socket() {
     ] {
         let a = f.actors.iter().find(|a| a.id == id).unwrap();
         assert_eq!((a.state, a.action), (state, action));
-        assert_eq!(a.at, Room::Trading.stations()[a.desk].feet());
+        let desk = Room::Trading.stations()[a.desk];
+        assert_eq!(a.at, desk.feet());
+        assert!(!a.resident);
+        desks.push(desk);
+    }
+    f.actors.clear();
+    let vacant = render(&f, 0, false).unwrap();
+    for desk in desks {
+        let left = desk.left as u32;
+        let top = desk.top as u32;
+        let changed = (top..top + desk.height)
+            .flat_map(|y| (left..left + desk.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| occupied.get_pixel(x, y) != vacant.get_pixel(x, y))
+            .count();
+        assert!(
+            changed > 1000,
+            "the occupied desk must show a figure, not just its badge"
+        );
+    }
+    if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+        occupied
+            .save(std::path::PathBuf::from(dir).join("regular-office.png"))
+            .unwrap();
     }
 }
 

@@ -11,12 +11,15 @@ use pixtuoid_scene::floor::{
 };
 use pixtuoid_scene::pet::{select_pet_for_floor, Pet, PetKind};
 use pixtuoid_scene::{pose::Pose, theme::Theme};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::SystemTime;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, SystemTime};
 
 mod movement;
 #[cfg(test)]
 mod tests;
+
+// Quiet rooms are capped even when every desk belongs to a real session.
+const IDLE_PER_PAGE: usize = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
@@ -102,6 +105,7 @@ struct PageEngine {
 
 pub(super) struct Stage {
     cast: VisualCoworkers,
+    opened_at: Option<SystemTime>,
     pack: Pack,
     pets: Vec<Pet>,
     engines: BTreeMap<Key, PageEngine>,
@@ -113,6 +117,7 @@ impl Stage {
     pub(super) fn new(names: BTreeMap<String, String>, pets: Vec<Pet>, pack: Pack) -> Self {
         Self {
             cast: VisualCoworkers::new(names),
+            opened_at: None,
             pack,
             pets,
             views: Vec::new(),
@@ -134,18 +139,22 @@ impl Stage {
     }
 
     pub(super) fn frame(&mut self, raw: &SceneState, now: SystemTime, theme: &Theme) -> StageFrame {
-        let mut full = self.cast.render_scene(raw, now);
-        // The conventional view's quiet-cast cap is not a capacity limit.
-        // Restore authentic slots (including an idle slot the cast walked out)
-        // from their authoritative floor and generation, never replay history.
-        for (&id, slot) in &raw.agents {
-            if raw.is_live_generation(id, slot.created_at) {
-                full.agents.insert(id, slot.clone());
-            } else if let Some(display) = full.agents.get_mut(&id) {
-                // The classic cast keeps the named Vivian in view even when
-                // only transcript history remains. A historical activity is
-                // not live proof: retain her as a resting resident only.
+        let opened = *self.opened_at.get_or_insert(now);
+        let already_here = opened
+            .checked_sub(Duration::from_millis(
+                pixtuoid_scene::pose::ENTRY_ANIMATION_MS,
+            ))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut full = self.cast.render_paged_scene(raw, now);
+        for (&id, display) in &mut full.agents {
+            if !raw.is_live_generation(id, display.created_at) {
+                // A resident was already in the building when the view opened:
+                // skip only the engine's arrival, then begin its normal desk dwell.
+                // Equal event and creation times avoid inventing prior work.
                 display.state = ActivityState::Idle;
+                display.created_at = already_here;
+                display.last_event_at = already_here;
+                display.state_started_at = opened;
             }
         }
         // The canonical floor projector reserves "Vivian" for one executive.
@@ -189,18 +198,25 @@ impl Stage {
                     a.agent_id,
                 )
             });
-            // Genuine desk indices remain stable when a coworker leaves. A cast
-            // filler's original desk can collide with a restored real occupant.
-            let mut occupied = BTreeSet::new();
+            let mut idle_by_chunk = HashMap::<usize, usize>::new();
             let mut here = BTreeMap::new();
             for slot in slots {
-                let mut seat = slot.desk_index.0;
-                if !occupied.insert(seat) {
-                    seat = (0..).find(|i| !occupied.contains(i)).unwrap_or(0);
-                    occupied.insert(seat);
-                }
+                let seat = slot.desk_index.0;
+                let chunk = seat / n;
+                // Each desk chunk owns adjacent overflow pages. Moving its
+                // eighth idle to the next page never steals another desk, and
+                // working, waiting and departing coworkers keep their homes.
+                let idle = matches!(slot.state, ActivityState::Idle) && slot.exiting_at.is_none();
+                let subpage = if idle {
+                    let ordinal = idle_by_chunk.entry(chunk).or_default();
+                    let subpage = *ordinal / IDLE_PER_PAGE;
+                    *ordinal += 1;
+                    subpage
+                } else {
+                    0
+                };
                 let page = here
-                    .entry(seat / n)
+                    .entry(chunk * n.div_ceil(IDLE_PER_PAGE) + subpage)
                     .or_insert_with(|| SceneState::uniform(n));
                 let mut placed = slot.clone();
                 if let Some(label) = retained_names.get(&slot.agent_id) {
@@ -223,12 +239,14 @@ impl Stage {
         }
         self.views = pages.keys().copied().collect();
         if !pages.contains_key(&self.current) {
-            self.current = self
-                .views
-                .iter()
-                .copied()
-                .find(|k| k.0 == self.current.0)
-                .unwrap_or(self.views[0]);
+            // A collapsed overflow's desks return to the preceding room on
+            // this floor, not necessarily its first room.
+            let floor = self.current.0;
+            self.current = pages
+                .range((floor, 0)..=self.current)
+                .next_back()
+                .or_else(|| pages.range(self.current..=(floor, usize::MAX)).next())
+                .map_or(self.views[0], |(&key, _)| key);
         }
         self.engines.retain(|k, _| pages.contains_key(k));
         let (floor, role, page, count, scene) = &pages[&self.current];
@@ -240,9 +258,19 @@ impl Stage {
         // Camera-independent simulation viewport with enough ordinary office
         // geometry for eight stations, even in a thumbnail-sized native window.
         const ENGINE_SIZE: (u16, u16) = (240, 160);
-        let sim = engine
-            .sim
-            .observe_with_theme(scene, &self.pack, ENGINE_SIZE, meta, now, theme);
+        // The terminal's trading and executive backdrops have no break destinations.
+        // Use regular office routes for their painted pantry, meeting area and printer.
+        let sim_meta = match role {
+            DisplayFloorRole::Standard { .. } => meta,
+            DisplayFloorRole::Trading | DisplayFloorRole::Vivian => FloorMeta {
+                floor_seed: FloorMeta::for_floor(*floor, nf).floor_seed,
+                ..meta
+            },
+        };
+        let sim =
+            engine
+                .sim
+                .observe_with_theme(scene, &self.pack, ENGINE_SIZE, sim_meta, now, theme);
         let mut actors = Vec::new();
         if let Some(sim) = sim {
             let speech: HashMap<_, _> = engine

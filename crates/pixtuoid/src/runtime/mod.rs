@@ -157,7 +157,7 @@ pub struct RunConfig {
     pub log_path: Option<PathBuf>,
     /// First launch ever (no `[sources]` flags persisted yet) — the TUI plays the
     /// one-time onboarding "move-in" overlay. Computed by `main` via
-    /// `setup::is_first_run`; ignored by headless + `floating`.
+    /// `setup::is_first_run`; the stock desktop shows setup instructions. Headless ignores it.
     pub first_run: bool,
 }
 

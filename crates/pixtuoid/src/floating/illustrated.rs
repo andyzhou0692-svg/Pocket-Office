@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 const RAIL: u32 = 44;
 pub(super) const SIZE: (u32, u32) = (CANVAS.0, CANVAS.1 + RAIL);
 const NAV_WIDTH: i32 = 104;
+const SETUP_HINT: &str = "To connect your tools, close this window and run: pocket-office run";
+const SETUP_FONT: f32 = 19.;
 const PAPER: [u8; 3] = [240, 231, 210];
 const BRASS: [u8; 3] = [215, 181, 124];
 const INK: [u8; 3] = [22, 35, 43];
@@ -22,6 +24,15 @@ pub(super) fn caption(frame: &StageFrame) -> String {
             format!("Office floor {operational_floor}")
         }
         DisplayFloorRole::Vivian => "Vivian’s office".into(),
+    }
+}
+
+pub(super) fn window_title(frame: &StageFrame, first_run: bool) -> String {
+    if first_run {
+        // The OS title stays readable when the artwork is scaled to a thumbnail.
+        "Setup: pocket-office run".into()
+    } else {
+        format!("Pocket Office · {}", caption(frame))
     }
 }
 
@@ -170,7 +181,7 @@ fn badge(bg: &mut RgbImage, actor: &Actor, x: i32, top: i32) {
     paint_text(bg, &short, left, y, FONT, ink);
 }
 
-pub(super) fn render(frame: &StageFrame, tick: u64) -> Result<RgbImage> {
+pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<RgbImage> {
     let room = match frame.role {
         DisplayFloorRole::Trading => Room::Trading,
         DisplayFloorRole::Standard { .. } => Room::Standard,
@@ -269,6 +280,11 @@ pub(super) fn render(frame: &StageFrame, tick: u64) -> Result<RgbImage> {
         22.,
         BRASS,
     );
+    if first_run {
+        let x = (SIZE.0 as i32 - aa_text::text_width(SETUP_HINT, SETUP_FONT)) / 2;
+        paint_text(&mut bg, SETUP_HINT, x, y + 11, SETUP_FONT, PAPER);
+        return Ok(bg);
+    }
     let extra = if frame.pages > 1 {
         format!("  ·  Room {}/{}", frame.page + 1, frame.pages)
     } else {
@@ -425,10 +441,32 @@ mod tests {
     }
 
     #[test]
+    fn first_launch_shows_setup_in_the_rail_without_changing_the_room_or_navigation() {
+        let mut scene = frame(Room::Trading);
+        scene.actors.clear();
+        assert_eq!(window_title(&scene, true), "Setup: pocket-office run");
+        assert_eq!(window_title(&scene, false), "Pocket Office · Trading floor");
+        let configured = render(&scene, 0, false).unwrap();
+        let first_run = render(&scene, 0, true).unwrap();
+        let mut changed = false;
+        for (x, y, p) in first_run.enumerate_pixels() {
+            if p != configured.get_pixel(x, y) {
+                assert!(
+                    y > CANVAS.1 && (NAV_WIDTH..SIZE.0 as i32 - NAV_WIDTH).contains(&(x as i32))
+                );
+                changed = true;
+            }
+        }
+        assert!(changed);
+        assert!(SETUP_HINT.contains("pocket-office run"));
+        assert!(aa_text::text_width(SETUP_HINT, SETUP_FONT) < SIZE.0 as i32 - 2 * NAV_WIDTH);
+    }
+
+    #[test]
     fn renders_each_populated_floor_in_its_native_artwork() {
         for room in [Room::Trading, Room::Standard, Room::Vivian] {
             let scene = frame(room);
-            let painted = render(&scene, 0).unwrap();
+            let painted = render(&scene, 0, false).unwrap();
             let architecture = room.plate().unwrap();
             assert_eq!(painted.dimensions(), SIZE);
             for (x, y) in [(75, 19), (901, 120), (89, 409), (1075, 660)] {
@@ -436,7 +474,7 @@ mod tests {
             }
             let mut empty = scene;
             empty.actors.clear();
-            let empty_view = render(&empty, 0).unwrap();
+            let empty_view = render(&empty, 0, false).unwrap();
             let seat = room.stations()[0];
             let differences = (seat.top..seat.feet().y)
                 .flat_map(|y| {

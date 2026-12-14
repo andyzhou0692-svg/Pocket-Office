@@ -126,6 +126,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         pets,
         agent_names,
         connected,
+        first_run,
         config_path,
         ..
     } = cfg;
@@ -246,6 +247,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         visual_coworker_names,
         scene_rx,
         floor_caps,
+        first_run,
     );
     event_loop
         .run_app(&mut app)
