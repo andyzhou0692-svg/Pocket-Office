@@ -17,6 +17,7 @@ mod waterfront_session;
 mod window;
 pub use waterfront::run_waterfront;
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 use winit::event_loop::EventLoop;
 
 use crate::config;
-use crate::runtime::driver::{build_source_set, reducer_task};
+use crate::runtime::driver::{build_source_set, codex_source, reducer_task};
 use crate::runtime::{ConnectedSources, RunConfig};
 use window::{FloatingApp, FloatingEvent};
 
@@ -52,12 +53,67 @@ fn unseen_deaths<'a>(
 /// background tokio runtime (spawned, NEVER `block_on` — that would stall the window),
 /// and scene changes reach the loop via an `EventLoopProxy`. BLOCKS until the window
 /// closes; the runtime + source handles are held alive across the call.
-pub fn run(cfg: RunConfig) -> Result<()> {
+pub fn run(mut cfg: RunConfig) -> Result<()> {
+    let pack = pixtuoid_scene::embedded_pack::load_sprite_pack(cfg.pack_dir.take())
+        .context("loading the sprite pack for the floating window")?;
+    run_with_view(cfg, View::Office(Box::new(pack)))
+}
+
+enum View {
+    Office(Box<pixtuoid_core::sprite::format::Pack>),
+    OriginalArt {
+        session: Option<String>,
+        root: PathBuf,
+    },
+}
+
+/// Opt-in original artwork over the regular floating office's unprojected reducer feed.
+pub fn run_original_art(cfg: RunConfig, session: Option<String>) -> Result<()> {
+    require_preview_socket(
+        cfg.socket.as_deref(),
+        &ClaudeCodeSource::default_socket_path(),
+    )?;
+    let root = codex_source(cfg.codex_sessions_root.clone()).sessions_root;
+    run_with_view(cfg, View::OriginalArt { session, root })
+}
+
+fn require_preview_socket(chosen: Option<&Path>, regular: &Path) -> Result<()> {
+    let chosen = chosen.context("the original art preview needs a separate, explicit --socket")?;
+    anyhow::ensure!(
+        chosen != regular,
+        "choose a preview --socket distinct from the regular office"
+    );
+    #[cfg(unix)]
+    {
+        let location = |path: &Path| -> Option<PathBuf> {
+            let parent = path.parent()?.to_owned();
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                &parent
+            };
+            Some(parent.canonicalize().ok()?.join(path.file_name()?))
+        };
+        let target =
+            location(chosen).context("the preview socket needs an existing parent directory")?;
+        anyhow::ensure!(
+            Some(target) != location(regular),
+            "choose a preview --socket distinct from the regular office"
+        );
+        match std::fs::symlink_metadata(chosen) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => anyhow::bail!("the preview --socket already exists; choose an unused path"),
+            Err(e) => return Err(e).context("checking the preview socket location"),
+        }
+    }
+    Ok(())
+}
+
+fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
     let RunConfig {
         socket,
         projects_root,
         codex_sessions_root,
-        pack_dir,
         theme,
         pets,
         agent_names,
@@ -68,8 +124,6 @@ pub fn run(cfg: RunConfig) -> Result<()> {
 
     let app_config = config::load(&config_path, &mut Vec::new());
     let floating_cfg = config::resolve_floating(&app_config);
-    let pack = pixtuoid_scene::embedded_pack::load_sprite_pack(pack_dir)
-        .context("loading the sprite pack for the floating window")?;
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -120,31 +174,6 @@ pub fn run(cfg: RunConfig) -> Result<()> {
     // Held until `run` returns — dropping the handles would drop the source tasks.
     let _source_handles = manager.spawn_with_health(tx, health_tx);
 
-    // --- the window event loop (main thread) ---
-    let mut builder = EventLoop::<FloatingEvent>::with_user_event();
-    #[cfg(target_os = "macos")]
-    {
-        // Accessory: no Dock icon, doesn't steal focus — an ambient companion.
-        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-        builder.with_activation_policy(ActivationPolicy::Accessory);
-    }
-    let event_loop = builder
-        .build()
-        .context("building the floating event loop")?;
-    let proxy = event_loop.create_proxy();
-
-    // Bridge: a new scene → a repaint. Breaks cleanly when the window closes
-    // (`send_event` → `EventLoopClosed`) or the reducer drops its sender — never unwraps.
-    {
-        let mut scene_rx = scene_rx.clone();
-        rt.spawn(async move {
-            while scene_rx.changed().await.is_ok() {
-                if proxy.send_event(FloatingEvent::SceneChanged).is_err() {
-                    break;
-                }
-            }
-        });
-    }
     // Source deaths have no footer in floating — log them (the office partially
     // freezes). Deduped by count exactly like headless_loop's consumer of the
     // SAME channel: the watch value is a grow-only Vec, so logging the whole
@@ -158,6 +187,39 @@ pub fn run(cfg: RunConfig) -> Result<()> {
                 let deaths = health_rx.borrow_and_update().clone();
                 for death in unseen_deaths(&deaths, &mut deaths_seen) {
                     tracing::warn!("pixtuoid floating: source exited: {death:?}");
+                }
+            }
+        });
+    }
+
+    let pack = match view {
+        View::OriginalArt { session, root } => {
+            return waterfront::show_regular_office(
+                scene_rx,
+                session,
+                &visual_coworker_names,
+                root,
+            );
+        }
+        View::Office(pack) => *pack,
+    };
+    let mut builder = EventLoop::<FloatingEvent>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        // Accessory: no Dock icon, doesn't steal focus — an ambient companion.
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
+    let event_loop = builder
+        .build()
+        .context("building the floating event loop")?;
+    let proxy = event_loop.create_proxy();
+    {
+        let mut scene_rx = scene_rx.clone();
+        rt.spawn(async move {
+            while scene_rx.changed().await.is_ok() {
+                if proxy.send_event(FloatingEvent::SceneChanged).is_err() {
+                    break;
                 }
             }
         });
@@ -181,8 +243,27 @@ pub fn run(cfg: RunConfig) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::unseen_deaths;
+    use super::{require_preview_socket, unseen_deaths};
     use pixtuoid_core::source::manager::SourceDeath;
+
+    #[test]
+    fn preview_never_implicitly_claims_the_regular_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let normal = dir.path().join("normal.sock");
+        assert!(require_preview_socket(None, &normal).is_err());
+        assert!(require_preview_socket(Some(&normal), &normal).is_err());
+        let distinct = dir.path().join("preview.sock");
+        assert!(require_preview_socket(Some(&distinct), &normal).is_ok());
+        #[cfg(unix)]
+        {
+            std::fs::write(&distinct, b"not ours").unwrap();
+            assert!(require_preview_socket(Some(&distinct), &normal).is_err());
+            assert_eq!(std::fs::read(&distinct).unwrap(), b"not ours");
+            let linked = dir.path().join("link");
+            std::os::unix::fs::symlink(dir.path(), &linked).unwrap();
+            assert!(require_preview_socket(Some(&linked.join("normal.sock")), &normal).is_err());
+        }
+    }
 
     #[test]
     fn unseen_deaths_yields_each_death_exactly_once() {

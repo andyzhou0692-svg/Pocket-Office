@@ -21,11 +21,16 @@ fn destination(cmd: &Cmd, level: LogLevel) -> Destination {
         // or the floating alias must not expose their filenames in a one-chat view.
         Cmd::Waterfront { .. }
         | Cmd::Floating {
+            original_art_preview: true,
+            ..
+        }
+        | Cmd::Floating {
             source:
                 SourceArgs {
                     theme: Some(PublicTheme::Waterfront),
                     ..
                 },
+            ..
         } => match level {
             LogLevel::Debug | LogLevel::Trace => Destination::Stderr,
             _ => Destination::Silent,

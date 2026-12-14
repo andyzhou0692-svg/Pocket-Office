@@ -98,7 +98,15 @@ fn main() -> Result<()> {
             let rc = build_run_config(source, cli_max_desks, headless)?;
             runtime::run(rc)
         }
-        Cmd::Floating { source } => {
+        Cmd::Floating {
+            source,
+            original_art_preview,
+            session,
+        } => {
+            if original_art_preview {
+                let cfg = build_run_config(source, None, true)?;
+                return floating::run_original_art(cfg, session);
+            }
             if source.theme == Some(PublicTheme::Waterfront) {
                 anyhow::ensure!(source.socket.is_none() && source.projects_root.is_none() && source.pack_dir.is_none(),
                     "Waterfront reads Codex sessions; --socket, --projects-root and --pack-dir apply only to the regular floating office");

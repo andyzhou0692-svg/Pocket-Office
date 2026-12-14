@@ -78,6 +78,12 @@ pub enum Cmd {
     Floating {
         #[command(flatten)]
         source: SourceArgs,
+        /// Preview the original illustrated room with the regular office feed. Use a separate hook socket.
+        #[arg(long, requires = "socket", conflicts_with_all = ["theme", "pack_dir"])]
+        original_art_preview: bool,
+        /// Bind the preview's sole illustrated workstation to this real Codex root chat.
+        #[arg(long, requires = "original_art_preview", value_name = "THREAD_ID", value_parser = parse_thread_id)]
+        session: Option<String>,
     },
     /// Open Waterfront Studio, following a real Codex session without taking the office hook socket.
     Waterfront {
@@ -232,6 +238,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn original_art_preview_only_runs_with_an_explicit_floating_endpoint() {
+        let args = ["pocket-office", "floating", "--original-art-preview"];
+        let mut with_endpoint = args.to_vec();
+        with_endpoint.extend(["--socket", "preview.sock"]);
+        assert!(Cli::try_parse_from(&with_endpoint).is_ok());
+        assert!(Cli::try_parse_from(args).is_err());
+        assert!(Cli::try_parse_from(["pocket-office", "run", "--original-art-preview"]).is_err());
+        with_endpoint.extend(["--session", "01234567-89ab-cdef-0123-456789abcdef"]);
+        assert!(Cli::try_parse_from(&with_endpoint).is_ok());
+        with_endpoint.extend(["--theme", "waterfront"]);
+        assert!(Cli::try_parse_from(&with_endpoint).is_err());
+        assert!(Cli::try_parse_from([
+            "pocket-office",
+            "floating",
+            "--session",
+            "01234567-89ab-cdef-0123-456789abcdef"
+        ])
+        .is_err());
+    }
+
+    #[test]
     fn waterfront_is_an_explicit_live_choice() {
         assert!(matches!(
             Cli::try_parse_from(["pocket-office"])
@@ -371,6 +398,7 @@ mod tests {
                     projects_root: Some(_),
                     ..
                 },
+                ..
             })
         ));
     }

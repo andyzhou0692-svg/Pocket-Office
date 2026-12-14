@@ -118,17 +118,28 @@ pub(super) struct VivianTracker {
     _stop: mpsc::Sender<()>,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Observation {
+    #[default]
+    Standalone,
+    RegularOffice,
+}
+
 impl VivianTracker {
     pub(super) fn new(
         session: Option<String>,
         names: &BTreeMap<String, String>,
         root: PathBuf,
+        observation: Observation,
     ) -> std::io::Result<Self> {
         // An invalid/non-UTF8 inherited binding is still an explicit binding: do not choose a different chat.
-        let pin = session.or_else(|| {
-            std::env::var_os("CODEX_THREAD_ID").map(|s| s.to_string_lossy().into_owned())
-        });
-        let aliases = names
+        let pin = match observation {
+            Observation::Standalone => session.or_else(|| {
+                std::env::var_os("CODEX_THREAD_ID").map(|s| s.to_string_lossy().into_owned())
+            }),
+            Observation::RegularOffice => session,
+        };
+        let aliases: BTreeSet<_> = names
             .iter()
             .filter(|(_, v)| v.as_str() == "Vivian")
             .map(|(k, _)| k.clone())
@@ -140,11 +151,23 @@ impl VivianTracker {
             .name("waterfront-session".into())
             .spawn(move || {
                 const POLL: Duration = Duration::from_secs(1);
-                let mut monitor = Monitor::default();
+                let mut monitor = Monitor {
+                    observation,
+                    ..Monitor::default()
+                };
                 loop {
                     let slots = scene.borrow().clone();
-                    let held = open_codex_rollouts(&root).unwrap_or_default();
-                    let next = monitor.update(&root, pin.as_deref(), &aliases, &slots, held);
+                    let next = if observation == Observation::RegularOffice
+                        && (!slots.iter().any(|(id, slot)| {
+                            !slot.child && !slot.exiting && pin.as_ref().is_none_or(|pin| pin == id)
+                        }) || (pin.is_none() && aliases.is_empty()))
+                    {
+                        monitor.journal = None;
+                        VivianState::Absent
+                    } else {
+                        let held = open_codex_rollouts(&root).unwrap_or_default();
+                        monitor.update(&root, pin.as_deref(), &aliases, &slots, held)
+                    };
                     tx.send_if_modified(|last| {
                         if *last == next {
                             false
@@ -180,6 +203,7 @@ impl VivianTracker {
 
 #[derive(Default)]
 struct Monitor {
+    observation: Observation,
     headers: BTreeMap<PathBuf, Option<String>>,
     journal: Option<(PathBuf, Journal)>,
     // The fallback locates exact filenames only. A historical file by itself is never a live chat.
@@ -229,6 +253,9 @@ impl Monitor {
         paths.extend(self.located.iter().map(|(id, p)| (id.clone(), p.clone())));
         paths
             .retain(|id, _| pin.is_none_or(|p| id == p) && !slots.get(id).is_some_and(|s| s.child));
+        if self.observation == Observation::RegularOffice {
+            paths.retain(|id, _| slots.get(id).is_some_and(|s| !s.exiting));
+        }
         self.headers.retain(|p, _| paths.values().any(|v| v == p));
         let mut roots = BTreeMap::new();
         for (id, path) in &paths {
@@ -238,11 +265,15 @@ impl Monitor {
                 }
             }
             if let Some(Some(alias)) = self.headers.get(path) {
+                let named = aliases.contains(alias);
+                if self.observation == Observation::RegularOffice && pin.is_none() && !named {
+                    continue;
+                }
                 if held.contains_key(id)
                     || slots.get(id).is_some_and(|s| s.live_hook)
                     || pin == Some(id.as_str())
                 {
-                    roots.insert(id.clone(), aliases.contains(alias));
+                    roots.insert(id.clone(), named);
                 }
             }
         }
@@ -254,6 +285,15 @@ impl Monitor {
             }
         };
         let path = &paths[&id];
+        let slot = slots.get(&id);
+        if self.observation == Observation::RegularOffice {
+            if let Some(slot) = slot.filter(|s| s.live_hook) {
+                // Once the regular reducer has live proof for this exact generation,
+                // its state wins, including permission waits and debounced activity.
+                self.journal = None;
+                return slot.state;
+            }
+        }
         if self.journal.as_ref().is_none_or(|(old, _)| old != path) {
             self.journal = Some((path.clone(), Journal::default()));
         }
@@ -261,7 +301,6 @@ impl Monitor {
             return VivianState::Absent;
         };
         let open = held.contains_key(&id);
-        let slot = slots.get(&id);
         let generation = slot.filter(|s| !s.exiting).map(|s| s.generation);
         if journal.slot_generation.is_some() && journal.slot_generation != generation {
             journal.saw_live_start = false;
@@ -503,6 +542,84 @@ mod tests {
             .write_all(bytes)
             .unwrap();
     }
+
+    #[test]
+    fn regular_office_only_shows_a_verified_selected_reducer_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("rollout-{ID}.jsonl"));
+        fs::write(&path, header(ID, serde_json::json!("vscode"))).unwrap();
+        let mut monitor = Monitor {
+            observation: Observation::RegularOffice,
+            ..Monitor::default()
+        };
+        let alias = derive_codex_label(&path, SOURCE_NAME, Path::new("/project"));
+        let names = BTreeSet::from([alias]);
+        let unnamed = BTreeSet::new();
+        let mut scene = SceneState::uniform(8);
+        let mut reducer = Reducer::new();
+        let id = AgentId::from_parts(SOURCE_NAME, ID);
+        let now = SystemTime::now();
+        let mut check = |scene: &SceneState, pin, names: &BTreeSet<String>| {
+            monitor.update(dir.path(), pin, names, &slots(scene), vec![path.clone()])
+        };
+        let start = |source: &str| AgentEvent::SessionStart {
+            agent_id: AgentId::from_parts(source, ID),
+            source: source.into(),
+            session_id: ID.into(),
+            cwd: "/project".into(),
+            parent_id: None,
+        };
+        reducer.apply(&mut scene, start("visual-coworker"), now, Transport::Hook);
+        append(
+            &path,
+            b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
+        );
+        assert_eq!(
+            check(&scene, Some(ID), &names),
+            VivianState::Absent,
+            "held transcript without a real reducer slot"
+        );
+        reducer.apply(&mut scene, start(SOURCE_NAME), now, Transport::Hook);
+        assert_eq!(
+            check(&scene, None, &unnamed),
+            VivianState::Absent,
+            "never alias an unrelated chat"
+        );
+        assert_eq!(check(&scene, Some(OTHER), &names), VivianState::Absent);
+        assert_eq!(
+            check(&scene, Some(ID), &names),
+            VivianState::Idle,
+            "live reducer slot is authoritative"
+        );
+        reducer.apply(
+            &mut scene,
+            AgentEvent::ActivityStart {
+                agent_id: id,
+                tool_use_id: None,
+                detail: None,
+            },
+            now,
+            Transport::Hook,
+        );
+        assert_eq!(check(&scene, None, &names), VivianState::Working);
+        reducer.apply(
+            &mut scene,
+            AgentEvent::Waiting {
+                agent_id: id,
+                reason: "approval".into(),
+            },
+            now,
+            Transport::Hook,
+        );
+        assert_eq!(check(&scene, Some(ID), &names), VivianState::Waiting);
+        let slot = scene.agents.get_mut(&id).unwrap();
+        slot.parent_id = Some(AgentId::from_parts(SOURCE_NAME, OTHER));
+        assert_eq!(check(&scene, Some(ID), &names), VivianState::Absent);
+        let slot = scene.agents.get_mut(&id).unwrap();
+        slot.parent_id = None;
+        slot.exiting_at = Some(now);
+        assert_eq!(check(&scene, Some(ID), &names), VivianState::Absent);
+    }
     #[test]
     fn first_publish_waits_for_a_real_header_and_held_finished_chat_stays_idle() {
         let dir = tempfile::tempdir().unwrap();
@@ -580,7 +697,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join(format!("rollout-{ID}.jsonl"));
         fs::write(&p, header(ID, serde_json::json!("vscode"))).unwrap();
-        let mut monitor = Monitor::default();
+        let mut monitors = [
+            Monitor::default(),
+            Monitor {
+                observation: Observation::RegularOffice,
+                ..Monitor::default()
+            },
+        ];
         let now = SystemTime::now();
         let mut reducer = Reducer::new();
         let mut scene = SceneState::uniform(8);
@@ -614,16 +737,18 @@ mod tests {
             }
             let slots = slots(&scene);
             assert_eq!(choose(Some(ID), &roots, &slots), Ok(ID.to_owned()));
-            assert_eq!(
-                monitor.update(
-                    dir.path(),
-                    Some(ID),
-                    &BTreeSet::new(),
-                    &slots,
-                    vec![p.clone()]
-                ),
-                expected
-            );
+            for monitor in &mut monitors {
+                assert_eq!(
+                    monitor.update(
+                        dir.path(),
+                        Some(ID),
+                        &BTreeSet::new(),
+                        &slots,
+                        vec![p.clone()]
+                    ),
+                    expected
+                );
+            }
         }
         roots.insert(OTHER.into(), false);
         assert_eq!(

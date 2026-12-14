@@ -20,7 +20,7 @@ use winit::{
 
 use super::{
     waterfront_art as art,
-    waterfront_session::{VivianState, VivianTracker},
+    waterfront_session::{Observation, VivianState, VivianTracker},
 };
 use crate::{
     config,
@@ -65,8 +65,13 @@ pub fn run_waterfront(session: Option<String>, root: Option<PathBuf>, status: bo
     anyhow::ensure!(source.sessions_root.is_dir(),
         "Codex sessions directory not found: {}. Start Codex first, or pass --codex-sessions-root DIR.", source.sessions_root.display());
     let names = config::load(&config::config_path(), &mut Vec::new()).agent_names;
-    let mut tracker = VivianTracker::new(session, &names, source.sessions_root.clone())
-        .context("starting Waterfront's Codex session observer")?;
+    let tracker = VivianTracker::new(
+        session,
+        &names,
+        source.sessions_root.clone(),
+        Observation::Standalone,
+    )
+    .context("starting Waterfront's Codex session observer")?;
     let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
     let (scenes, scene) = watch::channel(Arc::new(SceneState::new([FALLBACK_DESKS; MAX_FLOORS])));
     let (_presence, presence_rx) = mpsc::unbounded_channel();
@@ -84,10 +89,36 @@ pub fn run_waterfront(session: Option<String>, root: Option<PathBuf>, status: bo
             tracing::warn!(%error, "Waterfront's Codex watcher stopped");
         }
     });
+    let live = observe(scene, tracker);
+    if status {
+        rt.block_on(print_status(live))
+    } else {
+        Studio::run(live, "Waterfront Studio")
+    }
+}
+
+pub(super) fn show_regular_office(
+    scene: watch::Receiver<Arc<SceneState>>,
+    session: Option<String>,
+    names: &std::collections::BTreeMap<String, String>,
+    sessions_root: PathBuf,
+) -> Result<()> {
+    let tracker = VivianTracker::new(session, names, sessions_root, Observation::RegularOffice)
+        .context("observing the regular office's selected Codex root")?;
+    Studio::run(
+        observe(scene, tracker),
+        "Pocket Office · Original art preview",
+    )
+}
+
+fn observe(
+    scene: watch::Receiver<Arc<SceneState>>,
+    mut tracker: VivianTracker,
+) -> watch::Receiver<Feed> {
     let (publish, live) = watch::channel(Feed::Session(VivianState::Absent));
     // Sampling the latest watch value coalesces tool bursts. The UI and --status
     // consume the same signal; neither reads transcripts or synthesizes activity.
-    rt.spawn(async move {
+    tokio::spawn(async move {
         const SAMPLE: Duration = Duration::from_millis(250);
         let mut sample = tokio::time::interval(SAMPLE);
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -109,11 +140,7 @@ pub fn run_waterfront(session: Option<String>, root: Option<PathBuf>, status: bo
             });
         }
     });
-    if status {
-        rt.block_on(print_status(live))
-    } else {
-        Studio::run(live)
-    }
+    live
 }
 
 async fn print_status(mut live: watch::Receiver<Feed>) -> Result<()> {
@@ -134,6 +161,7 @@ struct Native {
     win: Rc<Window>,
 }
 struct Studio {
+    title: &'static str,
     live: watch::Receiver<Feed>,
     last: Option<Feed>,
     started: Instant,
@@ -144,7 +172,7 @@ struct Studio {
     error: Option<anyhow::Error>,
 }
 impl Studio {
-    fn run(live: watch::Receiver<Feed>) -> Result<()> {
+    fn run(live: watch::Receiver<Feed>, title: &'static str) -> Result<()> {
         let mut builder = EventLoop::builder();
         #[cfg(target_os = "macos")]
         {
@@ -154,6 +182,7 @@ impl Studio {
                 .with_activate_ignoring_other_apps(false);
         }
         let mut app = Self {
+            title,
             live,
             last: None,
             started: Instant::now(),
@@ -169,7 +198,7 @@ impl Studio {
     fn open(&mut self, el: &ActiveEventLoop) -> Result<()> {
         const STUDIO_SIZE: (u32, u32) = (560, 360);
         let attrs = Window::default_attributes()
-            .with_title("Waterfront Studio")
+            .with_title(self.title)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_active(false)
             .with_inner_size(LogicalSize::new(STUDIO_SIZE.0, STUDIO_SIZE.1));
@@ -203,7 +232,7 @@ impl Studio {
             }
         }
         n.win
-            .set_title(&format!("Waterfront Studio · {}", current.label()));
+            .set_title(&format!("{} · {}", self.title, current.label()));
         let t = self.started.elapsed();
         let image = if self.close {
             art::render_close(size.width, size.height, state, t)
