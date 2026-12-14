@@ -3,7 +3,7 @@
 //! are deliberately not identity evidence for this one-person view.
 //! Without native descriptor proof or a live hook, automatic discovery stays
 //! empty. A pinned non-exiting reducer session may instead be vouched for by
-//! a real turn boundary appended to its exact root rollout after we attached.
+//! a turn start appended to its exact root rollout after we attached.
 use pixtuoid_core::source::codex::{
     codex_id_from_path, codex_turn_running, decode_codex_line, derive_codex_label, is_session_uuid,
     open_codex_rollouts, SOURCE_NAME,
@@ -17,7 +17,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,7 @@ struct Slot {
     live_hook: bool,
     child: bool,
     exiting: bool,
+    generation: SystemTime,
 }
 type Slots = BTreeMap<String, Slot>;
 
@@ -62,6 +63,7 @@ fn slots(scene: &SceneState) -> Slots {
                     live_hook: s.exiting_at.is_none() && scene.is_live_generation(id, s.created_at),
                     child: s.parent_id.is_some(),
                     exiting: s.exiting_at.is_some(),
+                    generation: s.created_at,
                 },
             ))
         })
@@ -260,14 +262,19 @@ impl Monitor {
         };
         let open = held.contains_key(&id);
         let slot = slots.get(&id);
+        let generation = slot.filter(|s| !s.exiting).map(|s| s.generation);
+        if journal.slot_generation.is_some() && journal.slot_generation != generation {
+            journal.saw_live_start = false;
+        }
+        journal.slot_generation = generation;
         let Some(turn) = journal.read(path, open) else {
             return VivianState::Absent;
         };
-        // If the descriptor was never visible, a fresh append observed after attaching
-        // can vouch for the reducer's live slot. Do not resurrect an old disk-only turn.
+        // Without descriptor proof only a fresh start vouches for the reducer slot:
+        // a late completion of an old chat cannot create an idle actor.
         if !open
             && !slot.is_some_and(|s| {
-                !s.exiting && (s.live_hook || (journal.live_append && !journal.ever_held))
+                !s.exiting && (s.live_hook || (journal.saw_live_start && !journal.ever_held))
             })
         {
             return VivianState::Absent;
@@ -335,7 +342,8 @@ fn root_alias(path: &Path, id: &str) -> Option<Option<String>> {
 struct Journal {
     length: Option<u64>,
     turn: Option<VivianState>,
-    live_append: bool,
+    saw_live_start: bool,
+    slot_generation: Option<SystemTime>,
     ever_held: bool,
 }
 
@@ -349,12 +357,19 @@ impl Journal {
             let floor = prior.filter(|n| *n < end).unwrap_or(0);
             if floor == 0 {
                 self.turn = None;
-                self.live_append = false;
+                self.saw_live_start = false;
             }
             let mut pulse_floor = floor;
             if let Some((turn, offset)) = latest_record(&mut file, end, floor, boundary) {
                 self.turn = Some(turn);
-                self.live_append |= prior.is_some_and(|n| n <= end) && offset > floor;
+                if !self.ever_held && !self.saw_live_start && prior.is_some_and(|n| n <= end) {
+                    // A short turn can both start and finish between samples.
+                    self.saw_live_start = turn == VivianState::Working
+                        || latest_record(&mut file, offset, floor, |record| {
+                            boundary(record).filter(|state| *state == VivianState::Working)
+                        })
+                        .is_some();
+                }
                 pulse_floor = offset;
             }
             // A large live rollout can be attached at EOF by the regular watcher.
@@ -647,6 +662,7 @@ mod tests {
                 child: false,
                 live_hook: false,
                 exiting: false,
+                generation: SystemTime::UNIX_EPOCH,
             },
         )]);
         let mut monitor = Monitor::default();
@@ -654,6 +670,15 @@ mod tests {
             |pin, slots: &Slots| monitor.update(dir.path(), pin, &BTreeSet::new(), slots, vec![]);
         assert_eq!(step(None, &slots), VivianState::Absent);
         assert_eq!(step(Some(ID), &slots), VivianState::Absent);
+        append(
+            &p,
+            b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+        );
+        assert_eq!(
+            step(Some(ID), &slots),
+            VivianState::Absent,
+            "a late end alone cannot admit a disk-only session"
+        );
         append(
             &p,
             br#"{"type":"response_item","payload":{"type":"task_started"}}"#,
@@ -666,7 +691,34 @@ mod tests {
         assert_eq!(step(Some(ID), &slots), VivianState::Working);
         slots.get_mut(ID).unwrap().exiting = true;
         assert_eq!(step(Some(ID), &slots), VivianState::Absent);
+        slots.get_mut(ID).unwrap().exiting = false;
+        assert_eq!(
+            step(Some(ID), &slots),
+            VivianState::Absent,
+            "a later slot cannot reuse its predecessor's proof"
+        );
+        append(&p, begin);
+        append(&p, b"\n");
+        assert_eq!(step(Some(ID), &slots), VivianState::Working);
+        slots.get_mut(ID).unwrap().generation += Duration::from_secs(1);
+        assert_eq!(
+            step(Some(ID), &slots),
+            VivianState::Absent,
+            "even if retirement and re-admission fell between polls"
+        );
         assert_eq!(step(None, &slots), VivianState::Absent);
+    }
+
+    #[test]
+    fn a_whole_new_turn_between_no_fd_polls_can_bind_a_resting_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(format!("rollout-{ID}.jsonl"));
+        fs::write(&p, header(ID, serde_json::json!("vscode"))).unwrap();
+        let mut journal = Journal::default();
+        assert_eq!(journal.read(&p, false), Some(None));
+        append(&p, b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n");
+        assert_eq!(journal.read(&p, false), Some(Some(VivianState::Idle)));
+        assert!(journal.saw_live_start);
     }
 
     #[test]

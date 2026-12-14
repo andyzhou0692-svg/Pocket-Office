@@ -58,6 +58,10 @@ pub fn release_notes(version: &str) -> Option<&'static [&'static str]> {
         // anchoring on a marker is whitespace-independent — matching the `match`
         // brace would silently break if the indentation ever shifted.
         // [bump-inject-here]
+        "0.24.0" => Some(&[
+            "Waterfront Studio is a new floating office for one Codex chat. Start it with the waterfront command; your regular 200West office stays unchanged.",
+            "Bind Vivian to a specific chat with --session, and watch her work, wait for approval, or rest as that chat changes.",
+        ]),
         "0.15.0" => Some(&[
             // Internal-only so far (the FurnitureDef ground-anchoring refactor).
             // The density + vibe PR that rebases onto this extends this arm with
@@ -178,8 +182,8 @@ mod tests {
     /// drift out of sync with the arms the way the old hand-maintained array did.
     const SHIPPED_VERSIONS: &[&str] = &[
         // [bump-version-list-here]
-        "0.14.0", "0.13.0", "0.12.0", "0.11.1", "0.11.0", "0.10.0", "0.9.0", "0.8.0", "0.7.0",
-        "0.6.1", "0.6.0", "0.5.0", "0.4.1",
+        "0.24.0", "0.14.0", "0.13.0", "0.12.0", "0.11.1", "0.11.0", "0.10.0", "0.9.0", "0.8.0",
+        "0.7.0", "0.6.1", "0.6.0", "0.5.0", "0.4.1",
     ];
 
     #[test]

@@ -610,18 +610,28 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let sessions = home.path().join("sessions");
         assert_eq!(
-            codex_startup_window_resolved(&sessions, home.path()),
-            std::time::Duration::from_secs(30)
+            codex_startup_window_resolved_with_probe_support(&sessions, home.path(), true),
+            FIRST_PARTY_INITIAL_WINDOW
         );
         assert_eq!(
             codex_startup_window_resolved(Path::new("/tmp/fixture"), home.path()),
-            std::time::Duration::from_secs(3600),
+            DEFAULT_INITIAL_WINDOW,
             "custom replay roots keep the upstream history window"
         );
         assert_eq!(
             codex_startup_window_resolved_with_probe_support(&sessions, home.path(), false),
             DEFAULT_INITIAL_WINDOW,
             "platforms without an fd probe must retain the full startup reconstruction window"
+        );
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert_eq!(
+            codex_startup_window_resolved(&sessions, home.path()),
+            FIRST_PARTY_INITIAL_WINDOW
+        );
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        assert_eq!(
+            codex_startup_window_resolved(&sessions, home.path()),
+            DEFAULT_INITIAL_WINDOW
         );
     }
 

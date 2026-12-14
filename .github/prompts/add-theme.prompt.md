@@ -19,11 +19,12 @@ Add a new color theme named `${input:name}` to pixtuoid.
 3. Register it: add the `mod` in `theme/mod.rs`, append `&<NAME>` to the
    `ALL_THEMES` slice, and make sure `theme_by_name()` resolves the kebab-case
    name.
-4. Add a row to `site/src/themes.json` (`id` = the kebab-case `name`, plus its
-   presentation fields). `theme_gallery_manifest_matches_all_themes` (`theme/mod.rs`)
-   asserts the manifest ids == `ALL_THEMES` names, so the theme **fails `just test`**
-   until the row exists; then run `just gen-media` to regenerate the committed
-   theme stills (else the smoke `gen-check` reds the PR).
+4. For a public theme, add a CLI choice in `PublicTheme` and a matching
+   `site/src/themes.json` row (case-sensitive ID plus presentation fields).
+   Update the public-theme bridge test in `theme/mod.rs`. The gallery exposes
+   `200West` and `waterfront`; other registry entries are dormant. For a new
+   still, add its job to `scripts/media.json` and its variant to
+   `site/src/showcase.json`; generate the image and run `just gen-check`.
 5. Each palette key must map to a **unique RGB** — the renderer recolors by RGB
    equality (`recolor_frame`); duplicate keys collide.
 6. Run `just test`. The `appliance_palette_is_legible_for_every_theme` guard and
