@@ -598,12 +598,14 @@ mod tests {
 
     #[test]
     fn older_chat_response_cannot_replace_the_selected_preview() {
-        let mut panel = Panel::default();
-        panel.preview = Some(ChatPreview {
-            title: "Second".into(),
-            key: Some("second".into()),
-            body: PreviewBody::Loading,
-        });
+        let mut panel = Panel {
+            preview: Some(ChatPreview {
+                title: "Second".into(),
+                key: Some("second".into()),
+                body: PreviewBody::Loading,
+            }),
+            ..Panel::default()
+        };
         panel.apply_preview("first", messages());
         assert!(matches!(
             panel.preview.as_ref().unwrap().body,

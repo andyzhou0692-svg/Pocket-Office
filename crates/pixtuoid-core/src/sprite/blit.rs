@@ -36,18 +36,14 @@ pub fn blit_frame(frame: &Frame, dst_x: u16, dst_y: u16, dst: &mut RgbBuffer) {
             // skin, skin into clothing, and furniture panels into their
             // frames. That produced the visibly split faces and broken desk
             // edges in the first x2 production capture.
-            let mut detail_left = if left.is_none() && left == up && left != down && up != right {
-                left
-            } else if left.is_none() && left == down && left != up && down != right {
-                left
+            let vertical_corner = up.is_none() != down.is_none();
+            let mut detail_left = if left.is_none() && right.is_some() && vertical_corner {
+                None
             } else {
                 center
             };
-            let mut detail_right = if right.is_none() && up == right && up != left && right != down
-            {
-                right
-            } else if right.is_none() && down == right && down != left && right != up {
-                right
+            let mut detail_right = if right.is_none() && left.is_some() && vertical_corner {
+                None
             } else {
                 center
             };
