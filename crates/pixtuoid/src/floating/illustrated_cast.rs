@@ -279,8 +279,12 @@ mod tests {
                 station(label, Action::Resting, 99).unwrap()
             ));
         }
-        let palm = |n| standing(n,Direction::Right).unwrap().get_pixel(38,70);
-        assert_eq!(palm("Grace"),palm("Alison"),"jacket dye leaked onto the hand");
+        let palm = |n| standing(n, Direction::Right).unwrap().get_pixel(38, 70);
+        assert_eq!(
+            palm("Grace"),
+            palm("Alison"),
+            "jacket dye leaked onto the hand"
+        );
     }
 
     #[test]

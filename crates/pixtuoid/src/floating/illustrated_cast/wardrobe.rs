@@ -102,12 +102,12 @@ pub(super) fn dye(src: &RgbaImage, furniture: Option<&RgbaImage>, extra: usize) 
         }
         let match_cloth = match index {
             1 => b > r && b > g,
-            2 => r * 100 > g * 117 && g * 100 > b * 121 && l < 156 && (g-b)*100 > (r-g)*54,
+            2 => r * 100 > g * 117 && g * 100 > b * 121 && l < 156 && (g - b) * 100 > (r - g) * 54,
             3 => g > r + 2 && b + 5 > g && b < g + 24,
             4 => b > r && b >= g,
-            5 => r * 100 > g * 122 && g > b && l < 135 && (r-g)*100 > (g-b)*140,
+            5 => r * 100 > g * 122 && g > b && l < 135 && (r - g) * 100 > (g - b) * 140,
             6 => r > g && 100 * b > 94 * g && r > b,
-            _ => g * 100 >= r * 77 && g > b + 8 && r.saturating_sub(g) < g-b && b * 100 < g * 82,
+            _ => g * 100 >= r * 77 && g > b + 8 && r.saturating_sub(g) < g - b && b * 100 < g * 82,
         };
         if !match_cloth {
             continue;
