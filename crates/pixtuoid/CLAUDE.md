@@ -16,11 +16,18 @@ painter is the SIBLING crate `pixtuoid-web`. Cross-cutting rules: workspace
 
 ## Layout
 
-Waterfront is opt-in: `waterfront` and `floating --theme waterfront` use
+With no arguments, launch the regular illustrated desktop office. The GUI composes
+the original Waterfront architecture, registered desk and walking cels, and a
+floor switcher at native resolution. `floating/illustrated_stage.rs` projects the
+ordinary reducer, cast and floor simulation; `illustrated.rs` draws the frame.
+Authored room capacity is independent of window size. `run` (alias `tui`) still
+opens the terminal, and custom packs keep their pack-aware renderer.
+
+The single-chat studio remains opt-in: `waterfront` and `floating --theme waterfront` use
 `floating/waterfront.rs` over the real Codex source and reducer (no shared hook
 socket, synthetic residents, or geometry writes). The session tracker feeds the
 same states to the art and `--status`. `run --theme waterfront` requests the
-terminal palette only. Default run/floating remain 200West.
+terminal palette only. The regular office is still named 200West.
 
 Waterfront accepts only a verified Codex **root**. `--session` takes priority
 over `CODEX_THREAD_ID`; a missing or child pin never falls back to another

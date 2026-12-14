@@ -601,24 +601,66 @@ impl FloorSession {
         floor_meta: FloorMeta,
         now: SystemTime,
     ) -> Option<SimFrame> {
+        self.observe_inner(scene, pack, (buf_w, buf_h), floor_meta, now, None)
+    }
+
+    /// Observe the same idle habits and dialogue pack as the painted theme.
+    pub fn observe_with_theme(
+        &mut self,
+        scene: &SceneState,
+        pack: &Pack,
+        size: (u16, u16),
+        floor_meta: FloorMeta,
+        now: SystemTime,
+        theme: &Theme,
+    ) -> Option<SimFrame> {
+        self.observe_inner(scene, pack, size, floor_meta, now, Some(theme))
+    }
+
+    fn observe_inner(
+        &mut self,
+        scene: &SceneState,
+        pack: &Pack,
+        (buf_w, buf_h): (u16, u16),
+        floor_meta: FloorMeta,
+        now: SystemTime,
+        theme: Option<&Theme>,
+    ) -> Option<SimFrame> {
         self.evict_missing(scene);
         let layout = frame_prologue(&mut self.floor.ctx, buf_w, buf_h, floor_meta.floor_seed)?;
-        let frame = sim_step(
-            &mut SimStores {
-                router: &mut self.floor.ctx.router,
-                overlay: &mut self.floor.ctx.overlay,
-                history: &mut self.floor.ctx.history,
-                motion: &mut self.floor.ctx.motion,
-                light: &mut self.floor.ctx.light,
-                chitchat: &mut self.office.chitchat,
-            },
-            scene,
-            &layout,
-            pack,
-            self.office.coffee.map(),
-            floor_meta.floor_idx,
-            now,
-        );
+        let mut stores = SimStores {
+            router: &mut self.floor.ctx.router,
+            overlay: &mut self.floor.ctx.overlay,
+            history: &mut self.floor.ctx.history,
+            motion: &mut self.floor.ctx.motion,
+            light: &mut self.floor.ctx.light,
+            chitchat: &mut self.office.chitchat,
+        };
+        let coffee = self.office.coffee.map();
+        let frame = if let Some(theme) = theme {
+            crate::pixel_painter::sim_step_with_behavior(
+                &mut stores,
+                crate::pixel_painter::SimInputs {
+                    scene,
+                    layout: &layout,
+                    pack,
+                    coffee,
+                    floor_idx: floor_meta.floor_idx,
+                    now,
+                    behavior: crate::chitchat::behavior_pack_for_theme(theme.name),
+                },
+            )
+        } else {
+            sim_step(
+                &mut stores,
+                scene,
+                &layout,
+                pack,
+                coffee,
+                floor_meta.floor_idx,
+                now,
+            )
+        };
         // The same epilogue as the painted path — literally: one definition.
         frame_epilogue(
             &mut self.floor.ctx,
@@ -1723,6 +1765,28 @@ mod tests {
             !session.office.coffee.map().contains_key(&gone),
             "render() evicts the office half (coffee) — the cup leaves with the agent"
         );
+    }
+
+    #[test]
+    fn observing_with_the_office_theme_includes_its_named_character_habits() {
+        let pack = crate::embedded_pack::test_default_pack();
+        let mut scene = make_scene(1, 8);
+        let t = SystemTime::UNIX_EPOCH + Duration::from_millis(52_400);
+        let agent = scene.agents.values_mut().next().unwrap();
+        agent.label = "Alex".into();
+        agent.state = ActivityState::Idle;
+        agent.created_at = SystemTime::UNIX_EPOCH;
+        agent.last_event_at = SystemTime::UNIX_EPOCH;
+        agent.state_started_at = t;
+        let pose = |theme: &Theme| {
+            FloorSession::new()
+                .observe_with_theme(&scene, &pack, (160, 96), FloorMeta::ground(), t, theme)
+                .unwrap()
+                .characters[0]
+                .anim_name
+        };
+        assert_eq!(pose(&crate::theme::GOLDMAN), "holding_coffee");
+        assert_ne!(pose(&crate::theme::NORMAL), "holding_coffee");
     }
 
     #[test]

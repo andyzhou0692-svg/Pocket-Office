@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "pixtuoid",
     version,
-    about = "Terminal pixel-art office for AI coding agents"
+    about = "A live illustrated office for your AI coding agents"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -58,7 +58,8 @@ fn parse_thread_id(s: &str) -> Result<String, String> {
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    /// Run the TUI (default if no subcommand given).
+    /// Open the terminal office.
+    #[command(visible_alias = "tui")]
     Run {
         #[command(flatten)]
         source: SourceArgs,
@@ -74,7 +75,7 @@ pub enum Cmd {
         #[arg(long, default_value_t = false)]
         headless: bool,
     },
-    /// Open the regular floating office, or the single-chat Codex studio with --theme waterfront.
+    /// Open the illustrated multi-floor office (the default); --theme waterfront opens the single-chat studio.
     Floating {
         #[command(flatten)]
         source: SourceArgs,
@@ -210,7 +211,7 @@ impl LogLevel {
 impl Cli {
     pub fn cmd_or_default(self) -> (LogLevel, Cmd) {
         let level = self.log_level;
-        let cmd = self.cmd.unwrap_or(Cmd::Run {
+        let cmd = self.cmd.unwrap_or(Cmd::Floating {
             source: SourceArgs {
                 theme: None,
                 socket: None,
@@ -218,8 +219,8 @@ impl Cli {
                 codex_sessions_root: None,
                 pack_dir: None,
             },
-            max_desks: None,
-            headless: false,
+            original_art_preview: false,
+            session: None,
         });
         (level, cmd)
     }
@@ -265,7 +266,11 @@ mod tests {
                 .unwrap()
                 .cmd_or_default()
                 .1,
-            Cmd::Run { .. }
+            Cmd::Floating {
+                original_art_preview: false,
+                session: None,
+                ..
+            }
         ));
         for cmd in ["run", "floating"] {
             assert!(Cli::try_parse_from(["pocket-office", cmd, "--theme", "waterfront"]).is_ok());
@@ -357,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn cmd_or_default_returns_run_when_no_subcommand() {
+    fn cmd_or_default_opens_the_full_graphical_office() {
         let cli = Cli {
             cmd: None,
             log_level: LogLevel::Info,
@@ -366,9 +371,9 @@ mod tests {
         assert_eq!(level, LogLevel::Info);
         assert!(matches!(
             cmd,
-            Cmd::Run {
-                headless: false,
-                max_desks: None,
+            Cmd::Floating {
+                original_art_preview: false,
+                session: None,
                 ..
             }
         ));

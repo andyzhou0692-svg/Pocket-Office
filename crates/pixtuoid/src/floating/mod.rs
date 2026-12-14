@@ -1,21 +1,19 @@
-//! `pixtuoid floating` — the frameless, always-on-top desktop window that renders the
-//! live office (every agent across every connected CLI) without opening the TUI.
-//!
-//! A binary-only front-end on the shared engine: it runs the SAME
-//! `source → reducer → SceneState` pipeline the TUI uses (reusing
-//! `runtime::driver::build_source_set` — the ONE source-construction site — and
-//! `reducer_task`), but presents each frame as a full-resolution
-//! [`offscreen::OfficeRenderer`] `RgbBuffer` blitted into a `winit` +
-//! `softbuffer` window instead of half-block terminal cells. `pixtuoid-core` stays
-//! window-free (invariant #1) — all windowing lives here.
+//! The default graphical office. It shares the terminal's source construction, reducer,
+//! and floor simulation. The stock window composites registered Waterfront illustrations;
+//! custom sprite packs retain their own pixel painter. All window code stays in the binary.
 
 mod geometry;
+mod illustrated;
+mod illustrated_cast;
+mod illustrated_room;
+mod illustrated_stage;
 pub mod offscreen;
 mod waterfront;
 mod waterfront_art;
 mod waterfront_session;
 mod window;
 pub use waterfront::run_waterfront;
+pub(crate) const ILLUSTRATED_WINDOW_SIZE: (u32, u32) = illustrated::SIZE;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
@@ -54,13 +52,23 @@ fn unseen_deaths<'a>(
 /// and scene changes reach the loop via an `EventLoopProxy`. BLOCKS until the window
 /// closes; the runtime + source handles are held alive across the call.
 pub fn run(mut cfg: RunConfig) -> Result<()> {
+    let custom = cfg.pack_dir.is_some();
     let pack = pixtuoid_scene::embedded_pack::load_sprite_pack(cfg.pack_dir.take())
         .context("loading the sprite pack for the floating window")?;
-    run_with_view(cfg, View::Office(Box::new(pack)))
+    run_with_view(
+        cfg,
+        View::Office {
+            pack: Box::new(pack),
+            custom,
+        },
+    )
 }
 
 enum View {
-    Office(Box<pixtuoid_core::sprite::format::Pack>),
+    Office {
+        pack: Box<pixtuoid_core::sprite::format::Pack>,
+        custom: bool,
+    },
     OriginalArt {
         session: Option<String>,
         root: PathBuf,
@@ -148,11 +156,14 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
     let presence_exit_watch = daemon::spawn_presence_exit_watch(presence_tx.clone());
     let (tx, rx) =
         mpsc::channel::<(Transport, AgentEvent)>(pixtuoid_core::source::EVENT_CHANNEL_CAPACITY);
-    // Boot capacity from the WINDOW at the SAME geometry the window renders (office
-    // buffer = window / office_scale, no footer) so the boot seed and the first redraw
-    // (window::sync_floor_caps) agree — reusing the TUI's footer-subtracting,
-    // scale-ignorant boot_capacities_for over-seeds and can strand a boot-race agent.
-    let boot_caps = offscreen::boot_capacities_for_window(floating_cfg.width, floating_cfg.height);
+    // The illustrated room pages seats without changing capacity on resize. A
+    // custom pack still derives its capacity from its own resizable pixel grid.
+    let dims = if matches!(view, View::Office { custom: false, .. }) {
+        illustrated::SIZE
+    } else {
+        (floating_cfg.width, floating_cfg.height)
+    };
+    let boot_caps = offscreen::boot_capacities_for_window(dims.0, dims.1);
     let (scene_tx, scene_rx) = watch::channel(Arc::new(SceneState::new(boot_caps)));
     let visual_coworker_names = agent_names.clone();
     let floor_caps: Arc<[AtomicUsize; MAX_FLOORS]> =
@@ -192,7 +203,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         });
     }
 
-    let pack = match view {
+    let (pack, custom) = match view {
         View::OriginalArt { session, root } => {
             return waterfront::show_regular_office(
                 scene_rx,
@@ -201,7 +212,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
                 root,
             );
         }
-        View::Office(pack) => *pack,
+        View::Office { pack, custom } => (*pack, custom),
     };
     let mut builder = EventLoop::<FloatingEvent>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -227,6 +238,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
 
     let mut app = FloatingApp::new(
         floating_cfg,
+        custom,
         theme,
         pack,
         config_path,

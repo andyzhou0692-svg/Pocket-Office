@@ -1,0 +1,478 @@
+//! Native-resolution composition shared by the regular desktop window and its visual proofs.
+use super::illustrated_cast::{self as cast, Action as Pose, Direction};
+use super::illustrated_room::{Room, CANVAS};
+use super::illustrated_stage::{Action, Actor, StageFrame, StagePetKind, State};
+use crate::aa_text;
+use anyhow::{anyhow, ensure, Result};
+use image::{imageops, Rgb, RgbImage, RgbaImage};
+use pixtuoid_scene::floor::DisplayFloorRole;
+use std::sync::LazyLock;
+
+const RAIL: u32 = 44;
+pub(super) const SIZE: (u32, u32) = (CANVAS.0, CANVAS.1 + RAIL);
+const NAV_WIDTH: i32 = 104;
+const PAPER: [u8; 3] = [240, 231, 210];
+const BRASS: [u8; 3] = [215, 181, 124];
+const INK: [u8; 3] = [22, 35, 43];
+
+pub(super) fn caption(frame: &StageFrame) -> String {
+    match frame.role {
+        DisplayFloorRole::Trading => "Trading floor".into(),
+        DisplayFloorRole::Standard { operational_floor } => {
+            format!("Office floor {operational_floor}")
+        }
+        DisplayFloorRole::Vivian => "Vivian’s office".into(),
+    }
+}
+
+fn paint_text(bg: &mut RgbImage, line: &str, x: i32, y: i32, font: f32, rgb: [u8; 3]) {
+    aa_text::draw_text_at(line, x, y, font, |x, y, alpha| {
+        if let Some(p) = bg.get_pixel_mut_checked(x as u32, y as u32) {
+            for (dst, src) in p.0.iter_mut().zip(rgb) {
+                *dst = aa_text::blend_channel(*dst, src, alpha);
+            }
+        }
+    });
+}
+
+struct Layer<'a> {
+    art: &'a RgbaImage,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    depth: i32,
+    contact: bool,
+}
+
+impl Layer<'_> {
+    fn paint(&self, frame: &mut RgbImage) {
+        // Chairs already carry the plate's contact shadow. Free-standing feet
+        // need their own small, soft patch of shade on the same blue carpet.
+        if self.contact {
+            let (rx, ry) = ((self.w as i32 / 4).max(1), (self.w as i32 / 16).max(1));
+            let cx = self.x + self.w as i32 / 2;
+            for dy in -ry..=ry {
+                for dx in -rx..=rx {
+                    let radial =
+                        1. - (dx as f32 / rx as f32).powi(2) - (dy as f32 / ry as f32).powi(2);
+                    if radial <= 0. {
+                        continue;
+                    }
+                    if let Some(p) =
+                        frame.get_pixel_mut_checked((cx + dx) as u32, (self.depth + dy) as u32)
+                    {
+                        for (c, shadow) in p.0.iter_mut().zip(INK) {
+                            *c = aa_text::blend_channel(*c, shadow, radial * 0.48);
+                        }
+                    }
+                }
+            }
+        }
+        for dy in 0..self.h {
+            let y = (self.y + dy as i32) as u32;
+            if y >= CANVAS.1 {
+                continue;
+            }
+            let sy = (2 * dy + 1) * self.art.height() / (2 * self.h);
+            for dx in 0..self.w {
+                let x = (self.x + dx as i32) as u32;
+                if x >= CANVAS.0 {
+                    continue;
+                }
+                let sx = (2 * dx + 1) * self.art.width() / (2 * self.w);
+                let p = self.art.get_pixel(sx, sy);
+                if p[3] == 0 {
+                    continue;
+                }
+                let out = frame.get_pixel_mut(x, y);
+                if p[3] == 255 {
+                    out.0.copy_from_slice(&p.0[..3]);
+                } else {
+                    let a = u32::from(p[3]);
+                    for i in 0..3 {
+                        out[i] = ((u32::from(p[i]) * a + u32::from(out[i]) * (255 - a) + 127) / 255)
+                            as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn companion(kind: StagePetKind, tick: u64, left: bool) -> Result<&'static RgbaImage> {
+    const CELL: (u32, u32) = (64, 52);
+    const PHASE_MS: u64 = 380;
+    const COLS: usize = 4;
+    static FRAMES: LazyLock<Result<Vec<RgbaImage>>> = LazyLock::new(|| {
+        let sheet =
+            image::load_from_memory(include_bytes!("waterfront_art/companions.png"))?.into_rgba8();
+        ensure!(
+            sheet.dimensions() == (COLS as u32 * CELL.0, 3 * CELL.1),
+            "misregistered office companions"
+        );
+        let right: Vec<_> = (0..3 * COLS as u32)
+            .map(|n| {
+                imageops::crop_imm(
+                    &sheet,
+                    n % COLS as u32 * CELL.0,
+                    n / COLS as u32 * CELL.1,
+                    CELL.0,
+                    CELL.1,
+                )
+                .to_image()
+            })
+            .collect();
+        let mirrored: Vec<_> = right.iter().map(imageops::flip_horizontal).collect();
+        Ok(right.into_iter().chain(mirrored).collect())
+    });
+    let row = match kind {
+        StagePetKind::Cat => 0,
+        StagePetKind::Dog => 1,
+        StagePetKind::Lobster => 2,
+    };
+    Ok(&FRAMES.as_ref().map_err(|e| anyhow!("{e:#}"))?
+        [(usize::from(left) * 3 + row) * COLS + (tick / PHASE_MS % COLS as u64) as usize])
+}
+
+fn seated(room: Room, actor: &Actor) -> Option<Pose> {
+    if actor.at != room.stations().get(actor.desk)?.feet()
+        || matches!(actor.action, Action::Walk { .. } | Action::Stand)
+    {
+        return None;
+    }
+    Some(match (actor.state, &actor.action) {
+        (State::Waiting, _) => Pose::Waiting,
+        (_, Action::Work) => Pose::Working,
+        (_, Action::Coffee) => Pose::Drinking,
+        (_, Action::Sleep) => Pose::Sleeping,
+        _ => Pose::Resting,
+    })
+}
+
+fn title(label: &str) -> &str {
+    label.split_once(" (").map_or(label, |(name, _)| name)
+}
+
+fn badge(bg: &mut RgbImage, actor: &Actor, x: i32, top: i32) {
+    let name = title(&actor.label);
+    const FONT: f32 = 18.;
+    let short: String = name.chars().take(20).collect();
+    let width = aa_text::text_width(&short, FONT);
+    let left = (x - width / 2).clamp(8, (CANVAS.0 as i32 - width - 8).max(8));
+    let y = (top - aa_text::line_height(FONT) - 1).max(2);
+    paint_text(bg, &short, left + 1, y + 1, FONT, INK);
+    let ink = match actor.state {
+        State::Active => [255, 217, 147],
+        State::Waiting => [159, 230, 230],
+        _ => PAPER,
+    };
+    paint_text(bg, &short, left, y, FONT, ink);
+}
+
+pub(super) fn render(frame: &StageFrame, tick: u64) -> Result<RgbImage> {
+    let room = match frame.role {
+        DisplayFloorRole::Trading => Room::Trading,
+        DisplayFloorRole::Standard { .. } => Room::Standard,
+        DisplayFloorRole::Vivian => Room::Vivian,
+    };
+    let mut bg = RgbImage::from_pixel(SIZE.0, SIZE.1, Rgb(INK));
+    imageops::replace(&mut bg, room.plate()?, 0, 0);
+    let mut layers = Vec::new();
+    let mut badges = Vec::new();
+    for (desk, slot) in room.stations().iter().enumerate() {
+        let occupied = frame
+            .actors
+            .iter()
+            .find(|a| a.desk == desk)
+            .and_then(|a| seated(room, a).map(|pose| (a, pose)));
+        let art = if let Some((a, pose)) = occupied {
+            badges.push((a, slot.feet().x, slot.top));
+            cast::station(title(&a.label), pose, tick.wrapping_add(a.id.raw() % 4096))?
+        } else {
+            cast::empty_station()?
+        };
+        layers.push(Layer {
+            art,
+            x: slot.left,
+            y: slot.top,
+            w: slot.width,
+            h: slot.height,
+            depth: slot.feet().y,
+            contact: false,
+        });
+    }
+    for a in &frame.actors {
+        if seated(room, a).is_some() {
+            continue;
+        }
+        let (left, back, clock) = match a.action {
+            Action::Walk { left, back } => (left, back, tick.wrapping_add(a.id.raw() % 4096)),
+            _ => (false, false, 0),
+        };
+        let facing = match (left, back) {
+            (true, true) => Direction::UpLeft,
+            (false, true) => Direction::UpRight,
+            (true, false) => Direction::Left,
+            (false, false) => Direction::Right,
+        };
+        let art = if matches!(a.action, Action::Walk { .. }) {
+            cast::walker(title(&a.label), facing, clock)?
+        } else {
+            cast::standing(title(&a.label), facing)?
+        };
+        // At the same depth a standing adult is about 1.4× the height from a
+        // seated coworker's crown to shoes. Register the ankle, not the crop.
+        const WALK_SIZE: (u32, u32) = (96, 160);
+        const FOOT: i32 = 154;
+        let y = a.at.y - FOOT;
+        layers.push(Layer {
+            art,
+            x: a.at.x - WALK_SIZE.0 as i32 / 2,
+            y,
+            w: WALK_SIZE.0,
+            h: WALK_SIZE.1,
+            depth: a.at.y,
+            contact: true,
+        });
+        badges.push((a, a.at.x, y));
+    }
+    for p in &frame.pets {
+        let art = companion(p.kind, if p.moving { tick } else { 0 }, p.left)?;
+        layers.push(Layer {
+            art,
+            x: p.at.x - art.width() as i32 / 2,
+            y: p.at.y - art.height() as i32,
+            w: art.width(),
+            h: art.height(),
+            depth: p.at.y,
+            contact: true,
+        });
+    }
+    layers.sort_by_key(|l| l.depth);
+    for layer in layers {
+        layer.paint(&mut bg);
+    }
+    for (a, x, y) in badges {
+        badge(&mut bg, a, x, y);
+    }
+    let y = CANVAS.1 as i32;
+    for x in 0..CANVAS.0 {
+        bg.put_pixel(x, CANVAS.1, Rgb(BRASS));
+    }
+    paint_text(&mut bg, "‹ Prev", 18, y + 10, 22., BRASS);
+    paint_text(
+        &mut bg,
+        "Next ›",
+        SIZE.0 as i32 - NAV_WIDTH + 8,
+        y + 10,
+        22.,
+        BRASS,
+    );
+    let extra = if frame.pages > 1 {
+        format!("  ·  Room {}/{}", frame.page + 1, frame.pages)
+    } else {
+        String::new()
+    };
+    let nav = format!(
+        "{}  ·  {}/{}{}",
+        caption(frame),
+        frame.floor + 1,
+        frame.floors,
+        extra
+    );
+    paint_text(&mut bg, &nav, NAV_WIDTH + 12, y + 10, 20., PAPER);
+    let message = frame.actors.iter().find_map(|a| {
+        a.speech
+            .as_ref()
+            .map(|s| format!("{}: {s}", title(&a.label)))
+    });
+    let live = frame.actors.iter().filter(|a| !a.resident).count();
+    let residents = frame.actors.len() - live;
+    let status = message.unwrap_or_else(|| {
+        let pet = frame
+            .pets
+            .first()
+            .map(|p| format!("  ·  {}", p.name))
+            .unwrap_or_default();
+        format!(
+            "{live} live  ·  {residents} resident{}{pet}",
+            if residents == 1 { "" } else { "s" }
+        )
+    });
+    let space = SIZE.0 as i32 - NAV_WIDTH * 2 - aa_text::text_width(&nav, 20.) - 62;
+    let mut short = String::new();
+    for c in status.chars().take(96) {
+        short.push(c);
+        if aa_text::text_width(&short, 17.) > space {
+            short.pop();
+            break;
+        }
+    }
+    let left = SIZE.0 as i32 - NAV_WIDTH - 22 - aa_text::text_width(&short, 17.);
+    paint_text(&mut bg, &short, left, y + 13, 17., [176, 190, 190]);
+    Ok(bg)
+}
+
+/// Fit the entire painted room including its controls, regardless of saved window ratio.
+pub(super) fn viewport(w: u32, h: u32) -> (u32, u32, u32, u32) {
+    if w == 0 || h == 0 {
+        return (0, 0, 0, 0);
+    }
+    let scale = (f64::from(w) / f64::from(SIZE.0)).min(f64::from(h) / f64::from(SIZE.1));
+    let vw = (f64::from(SIZE.0) * scale).round().clamp(1., f64::from(w)) as u32;
+    let vh = (f64::from(SIZE.1) * scale).round().clamp(1., f64::from(h)) as u32;
+    ((w - vw) / 2, (h - vh) / 2, vw, vh)
+}
+
+pub(super) fn nav_at(w: u32, h: u32, x: f64, y: f64) -> Option<bool> {
+    let (l, t, vw, vh) = viewport(w, h);
+    if vw == 0 || vh == 0 {
+        return None;
+    }
+    let nx = (x - f64::from(l)) * f64::from(SIZE.0) / f64::from(vw);
+    let ny = (y - f64::from(t)) * f64::from(SIZE.1) / f64::from(vh);
+    if !(f64::from(CANVAS.1)..f64::from(SIZE.1)).contains(&ny) {
+        return None;
+    }
+    if (0.0..f64::from(NAV_WIDTH)).contains(&nx) {
+        Some(false)
+    } else if (f64::from(SIZE.0) - f64::from(NAV_WIDTH)..f64::from(SIZE.0)).contains(&nx) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::illustrated_room::Pt;
+    use super::super::illustrated_stage::StagePet;
+    use super::*;
+    use pixtuoid_core::AgentId;
+
+    fn frame(room: Room) -> StageFrame {
+        let (floor, role) = match room {
+            Room::Trading => (0, DisplayFloorRole::Trading),
+            Room::Standard => (
+                1,
+                DisplayFloorRole::Standard {
+                    operational_floor: 1,
+                },
+            ),
+            Room::Vivian => (2, DisplayFloorRole::Vivian),
+        };
+        let names = if room == Room::Vivian {
+            &["Vivian"][..]
+        } else {
+            &[
+                "Amy",
+                "Alex",
+                "Jess",
+                "Alison",
+                "Tristan Pembroke",
+                "Tom",
+                "Maya",
+                "Grace",
+            ][..]
+        };
+        let actors = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let seat = room.stations()[i];
+                let (state, action, at) = match i {
+                    1 => (
+                        State::Idle,
+                        Action::Walk {
+                            left: true,
+                            back: false,
+                        },
+                        Pt { x: 539, y: 475 },
+                    ),
+                    2 => (State::Waiting, Action::Sit, seat.feet()),
+                    3 | 6 => (State::Idle, Action::Sit, seat.feet()),
+                    4 => (State::Idle, Action::Coffee, room.landmarks().pantry),
+                    _ => (State::Active, Action::Work, seat.feet()),
+                };
+                Actor {
+                    id: AgentId::from_parts("fixture", name),
+                    label: name.to_string(),
+                    desk: i,
+                    action,
+                    state,
+                    at,
+                    resident: false,
+                    speech: None,
+                }
+            })
+            .collect();
+        StageFrame {
+            role,
+            floor,
+            floors: 3,
+            page: 0,
+            pages: 1,
+            actors,
+            pets: vec![StagePet {
+                kind: StagePetKind::Cat,
+                name: "Mochi".into(),
+                moving: false,
+                left: false,
+                at: Pt { x: 784, y: 480 },
+            }],
+        }
+    }
+
+    #[test]
+    fn renders_each_populated_floor_in_its_native_artwork() {
+        for room in [Room::Trading, Room::Standard, Room::Vivian] {
+            let scene = frame(room);
+            let painted = render(&scene, 0).unwrap();
+            let architecture = room.plate().unwrap();
+            assert_eq!(painted.dimensions(), SIZE);
+            for (x, y) in [(75, 19), (901, 120), (89, 409), (1075, 660)] {
+                assert_eq!(painted.get_pixel(x, y), architecture.get_pixel(x, y));
+            }
+            let mut empty = scene;
+            empty.actors.clear();
+            let empty_view = render(&empty, 0).unwrap();
+            let seat = room.stations()[0];
+            let differences = (seat.top..seat.feet().y)
+                .flat_map(|y| {
+                    (seat.left..seat.left + seat.width as i32).map(move |x| (x as u32, y as u32))
+                })
+                .filter(|&(x, y)| painted.get_pixel(x, y) != empty_view.get_pixel(x, y))
+                .count();
+            assert!(
+                differences > 1000,
+                "occupied furniture must contain a full illustrated figure"
+            );
+            if room != Room::Vivian {
+                let pantry = room.landmarks().pantry;
+                assert!((pantry.y - 90..pantry.y)
+                    .any(|y| painted.get_pixel(pantry.x as u32, y as u32)
+                        != empty_view.get_pixel(pantry.x as u32, y as u32)));
+            }
+            if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+                let name = match room {
+                    Room::Trading => "trading",
+                    Room::Standard => "office",
+                    Room::Vivian => "vivian",
+                };
+                painted
+                    .save(std::path::PathBuf::from(dir).join(format!("{name}.png")))
+                    .unwrap();
+            }
+        }
+    }
+    #[test]
+    fn letterboxing_never_crops_the_controls_or_treats_matte_as_a_button() {
+        assert_eq!(viewport(SIZE.0, SIZE.1), (0, 0, SIZE.0, SIZE.1));
+        assert_eq!(nav_at(1200, 764, 56., 745.), Some(false));
+        assert_eq!(nav_at(1200, 764, 1142., 745.), Some(true));
+        assert_eq!(nav_at(1200, 764, 1161., 745.), None);
+        assert_eq!(nav_at(1200, 764, 1142., 700.), None);
+        assert_eq!(nav_at(0, 0, 0., 0.), None);
+    }
+}

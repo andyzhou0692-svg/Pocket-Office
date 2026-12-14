@@ -97,10 +97,9 @@ pub struct AppConfig {
     pub pets: Option<Vec<PetEntry>>,
 }
 
-/// Default `pixtuoid floating` window size (logical px) + the minimum below which the
-/// half-block office art is unreadable — `resolve_floating` clamps up to it.
-pub const FLOATING_DEFAULT_W: u32 = 360;
-pub const FLOATING_DEFAULT_H: u32 = 240;
+/// Half of the illustrated canvas, including its navigation rail: 1:1 art on a 2× display.
+pub const FLOATING_DEFAULT_W: u32 = crate::floating::ILLUSTRATED_WINDOW_SIZE.0 / 2;
+pub const FLOATING_DEFAULT_H: u32 = crate::floating::ILLUSTRATED_WINDOW_SIZE.1 / 2;
 pub const FLOATING_MIN_W: u32 = 240;
 pub const FLOATING_MIN_H: u32 = 160;
 /// Floor the parsed floating-window opacity is clamped up to — below this the

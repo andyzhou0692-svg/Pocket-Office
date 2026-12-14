@@ -1,18 +1,7 @@
-//! The `winit` + `softbuffer` window for `pixtuoid floating`.
-//!
-//! `FloatingApp` is the `ApplicationHandler`: on `Resumed` it creates ONE frameless,
-//! always-on-top window + a `softbuffer` surface; it renders the latest `watch`ed scene
-//! to a DOWNSCALED office `RgbBuffer` via [`OfficeRenderer`] (~window/SCALE) then
-//! nearest-neighbor upscales it into the surface (CPU, `0x00RRGGBB`) so the pixel-art
-//! office stays chunky/legible instead of 1:1-tiny. Redraw is event-driven (a
-//! `FloatingEvent::SceneChanged` from the pipeline
-//! bridge) plus a ~30fps animation tick WHILE real or render-only agents OR a live gateway
-//! daemon (the OpenClaw lobster mascot in `scene.daemons`) are present (motion is time-driven);
-//! only a zero-capacity office with no agents and every daemon Down drops to a slow ~1fps
-//! ambient tick (keeping the clock/weather/lightning/day-night/pet alive), never fully idle.
-//! Platform glue — codecov-ignored like `driver.rs`; the testable seams are
-//! `floating::offscreen` (render) and `floating::geometry` (the window/monitor rect math
-//! pulled out of here: off-screen-recovery overlap + the corner-resize hit-test).
+//! The illustrated desktop window and the legacy custom-pack window share one event loop.
+//! The stock view fits the native painted scene and navigation rail to the window;
+//! explicit custom packs still use the low-resolution pack painter. Real source
+//! notifications request redraws. A bounded animation tick advances walks between events.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -27,8 +16,9 @@ use pixtuoid_core::state::{DaemonLiveness, SceneState, MAX_FLOORS};
 use tokio::sync::watch;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{ResizeDirection, Window, WindowId, WindowLevel};
 
 use super::offscreen::OfficeRenderer;
@@ -47,6 +37,9 @@ pub(crate) enum FloatingEvent {
 /// renderer (owns cross-frame caches), the live scene receiver, and the per-floor desk
 /// capacity atomics it keeps in sync with the rendered office.
 pub(crate) struct FloatingApp {
+    illustrated: Option<super::illustrated_stage::Stage>,
+    epoch: Instant,
+    title: String,
     cfg: FloatingConfig,
     theme: &'static Theme,
     pack: Pack,
@@ -82,6 +75,7 @@ impl FloatingApp {
     #[allow(clippy::too_many_arguments)] // flat construction inputs; bundling adds no clarity
     pub(crate) fn new(
         cfg: FloatingConfig,
+        custom: bool,
         theme: &'static Theme,
         pack: Pack,
         config_path: PathBuf,
@@ -91,6 +85,15 @@ impl FloatingApp {
         floor_caps: Arc<[AtomicUsize; MAX_FLOORS]>,
     ) -> Self {
         Self {
+            illustrated: (!custom).then(|| {
+                super::illustrated_stage::Stage::new(
+                    visual_coworker_names.clone(),
+                    pets.clone(),
+                    pack.clone(),
+                )
+            }),
+            epoch: Instant::now(),
+            title: String::new(),
             cfg,
             theme,
             pack,
@@ -141,6 +144,62 @@ impl FloatingApp {
         let (Some(nw), Some(nh)) = (NonZeroU32::new(win_w), NonZeroU32::new(win_h)) else {
             return; // a 0-area window: nothing to draw
         };
+        if let Some(stage) = self.illustrated.as_mut() {
+            let frame = stage.frame(&self.scene_rx.borrow(), SystemTime::now(), self.theme);
+            let title = format!("Pocket Office · {}", super::illustrated::caption(&frame));
+            if self.title != title {
+                window.set_title(&title);
+                self.title = title;
+            }
+            let image =
+                match super::illustrated::render(&frame, self.epoch.elapsed().as_millis() as u64) {
+                    Ok(img) => img,
+                    Err(e) => {
+                        tracing::error!("illustrated office: {e:#}");
+                        return;
+                    }
+                };
+            let Some(surface) = self.surface.as_mut() else {
+                return;
+            };
+            if surface.resize(nw, nh).is_err() {
+                return;
+            }
+            let Ok(mut dst) = surface.buffer_mut() else {
+                return;
+            };
+            let (l, t, w, h) = super::illustrated::viewport(win_w, win_h);
+            if dst.len() != win_w as usize * win_h as usize {
+                return;
+            }
+            dst.fill(0x16232b);
+            // Lanczos filtering on reduction preserves lettering and fine brush marks.
+            // Magnification deliberately retains the original Waterfront pixel edges.
+            let scaled;
+            let img = if (w, h) == image.dimensions() {
+                &image
+            } else {
+                let filter = if w < image.width() {
+                    image::imageops::FilterType::Triangle
+                } else {
+                    image::imageops::FilterType::Nearest
+                };
+                scaled = image::imageops::resize(&image, w, h, filter);
+                &scaled
+            };
+            for (y, row) in img.as_raw().chunks_exact(w as usize * 3).enumerate() {
+                let start = (t as usize + y) * win_w as usize + l as usize;
+                for (out, p) in dst[start..start + w as usize]
+                    .iter_mut()
+                    .zip(row.chunks_exact(3))
+                {
+                    *out = u32::from_be_bytes([0, p[0], p[1], p[2]]);
+                }
+            }
+            window.pre_present_notify();
+            let _ = dst.present();
+            return;
+        }
         // Office buffer = window / SCALE (kept ~OFFICE_TARGET_H tall → chunky sprites).
         // The ONE projection helper, shared with the boot seed so the two can't drift.
         let (scale, buf_w, buf_h) = super::offscreen::window_buffer_geometry(win_w, win_h);
@@ -251,13 +310,20 @@ fn position_on_a_monitor(event_loop: &ActiveEventLoop, x: i32, y: i32, w: u32, h
 }
 
 impl ApplicationHandler<FloatingEvent> for FloatingApp {
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+    }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return; // already created — a re-resume must not spawn a second window
         }
         let mut attrs = Window::default_attributes()
-            .with_title("pixtuoid")
-            .with_decorations(false)
+            .with_title("Pocket Office")
+            .with_decorations(self.illustrated.is_some())
             .with_resizable(true)
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_inner_size(LogicalSize::new(
@@ -280,7 +346,9 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs = attrs.with_has_shadow(true).with_titlebar_hidden(true);
+            attrs = attrs
+                .with_has_shadow(true)
+                .with_titlebar_hidden(self.illustrated.is_none());
         }
         #[cfg(target_os = "windows")]
         {
@@ -343,6 +411,21 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 event_loop.exit();
             }
             WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat =>
+            {
+                let forward = match event.logical_key {
+                    Key::Named(NamedKey::ArrowRight | NamedKey::PageDown) => Some(true),
+                    Key::Named(NamedKey::ArrowLeft | NamedKey::PageUp) => Some(false),
+                    _ => None,
+                };
+                if let (Some(stage), Some(forward), Some(window)) =
+                    (&mut self.illustrated, forward, &self.window)
+                {
+                    stage.navigate(forward);
+                    window.request_redraw();
+                }
+            }
             WindowEvent::Resized(_) => {
                 if let Some(window) = &self.window {
                     window.request_redraw();
@@ -359,6 +442,18 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 // non-fatal (some platforms refuse outside a real press).
                 if let Some(window) = &self.window {
                     let size = window.inner_size();
+                    if let Some(stage) = &mut self.illustrated {
+                        if let Some(forward) = super::illustrated::nav_at(
+                            size.width,
+                            size.height,
+                            self.cursor.x,
+                            self.cursor.y,
+                        ) {
+                            stage.navigate(forward);
+                            window.request_redraw();
+                        }
+                        return;
+                    }
                     let near_corner = super::geometry::near_resize_corner(
                         (self.cursor.x, self.cursor.y),
                         (size.width, size.height),
@@ -395,15 +490,15 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 .daemons()
                 .values()
                 .all(|d| d.liveness == DaemonLiveness::Down);
-        let next_tick = if office_idle {
+        let next_tick = if self.illustrated.is_some() {
+            // Painted walk cycles use held cels, independent of input event frequency.
+            Duration::from_millis(100)
+        } else if office_idle {
             Duration::from_millis(1000 / IDLE_AMBIENT_FPS)
         } else {
             Duration::from_millis(1000 / ACTIVE_FPS)
         };
         drop(scene);
         event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next_tick));
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
     }
 }

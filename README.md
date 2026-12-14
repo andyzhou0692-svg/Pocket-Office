@@ -5,7 +5,7 @@
 <h1 align="center">Pocket Office</h1>
 
 <p align="center">
-  <em>Your AI agents, visualized as pixel-art coworkers in a living terminal office.</em>
+  <em>Your real AI sessions, at work in an illustrated waterfront office.</em>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Pocket Office animated demo" width="800" />
+  <img src="docs/illustrated-office.png" alt="Pocket Office: coworkers in the illustrated trading room" width="800" />
 </p>
 
 ## What it is
@@ -46,15 +46,9 @@ Launch it:
 pocket-office
 ```
 
-Press `s` to connect Claude Code, Codex or another supported agent CLI. Start an agent in another terminal and its character will enter the office.
+This opens the full illustrated office. Click **Next** or **Prev**, or use the left/right arrow keys, to visit trading, the office floors, and Vivian’s office. Active coworkers type; waiting coworkers raise a hand. The bottom bar distinguishes live sessions from decorative residents. No space bar or theme flag is needed.
 
-Useful controls: `q` quit · `p` pause · `s` sources · `Tab` agent dashboard · `?` help · `↑↓/jk/PgUp/PgDn` floors.
-
-The always-on-top ambient window is available through:
-
-```bash
-pocket-office floating
-```
+For first-time setup, open `pocket-office run`, press `s` to connect the agent tools you use, then quit with `q` before starting the graphical office. Your existing connections and names carry over. `pocket-office floating` opens the same graphical window. The terminal office and its agent dashboard remain available with `pocket-office run`.
 
 For the **Waterfront Studio** floating theme, run `pocket-office waterfront`.
 Vivian types during a real Codex turn, relaxes between turns, and raises her hand
@@ -77,7 +71,7 @@ In the terminal office, press **Shift+S** to open the same monitor, then **Tab**
 |---|---|---|
 | 🏢 | **Multi-agent office** | Each agent session gets a desk; overflow agents auto-fill new floors |
 | 🛗 | **Multi-floor office** | PageUp/PageDown/↑↓/jk to navigate floors with slide transition |
-| 🪟 | **Floating desktop window** | `pocket-office floating` opens a frameless, always-on-top desktop window of the office, not just a terminal TUI |
+| 🪟 | **Floating desktop window** | `pocket-office` opens the illustrated, always-on-top office; use the floor arrows to visit coworkers |
 | 🎛️ | **Vibing** | 200West stays on screen while a sun and moon arc the Hudson skyline and weather rolls past the windows (rain, storm, snow, fog, overcast, windy, smog) |
 | 🐾 | **Office pets** | A cat or dog (one per floor) roams desks, pantry, sofas; sleeps near idle agents. Click to pet — pixel-art hearts float up |
 | 🗂️ | **Agent tree dashboard** | Tab opens a foldable tree of every floor's agents — badged by CLI, with activity tints and tool-call counts |

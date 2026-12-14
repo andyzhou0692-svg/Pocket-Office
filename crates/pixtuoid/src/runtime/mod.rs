@@ -35,7 +35,7 @@ pub type SceneRx = watch::Receiver<Arc<SceneState>>;
 /// `compute_boot_capacities` before the first TUI frame.
 pub(crate) const FALLBACK_DESKS: usize = 16;
 
-const RECURRING_AGENT_NAMES: [&str; 24] = [
+pub(crate) const RECURRING_AGENT_NAMES: [&str; 24] = [
     "Alex",
     "Tristan Pembroke",
     "Maya",
