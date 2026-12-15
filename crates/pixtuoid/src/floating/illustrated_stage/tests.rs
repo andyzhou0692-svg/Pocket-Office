@@ -346,12 +346,52 @@ fn pet_species_follow_the_room_even_on_overflow_pages_and_respect_opt_out() {
 }
 
 #[test]
+fn readable_venue_turn_starts_at_arrival_and_ends_when_the_partner_leaves() {
+    let start = now();
+    let mut actors = stage()
+        .frame(
+            &SceneState::uniform(16),
+            start,
+            &pixtuoid_scene::theme::GOLDMAN,
+        )
+        .actors;
+    actors.truncate(2);
+    let place = Room::Trading.landmarks().meeting;
+    let mut page = PageEngine::default();
+    for actor in &mut actors {
+        actor.action = Action::Stand;
+        page.visits.insert(actor.id, (place, actor.at));
+    }
+    let mut show = |offset, listener_action, lines| {
+        let [first, second] = lines;
+        actors[0].speech = first;
+        actors[1].speech = second;
+        actors[1].action = listener_action;
+        page.retain_conversations_in_earshot(&mut actors, start + Duration::from_secs(offset));
+        [actors[0].speech, actors[1].speech]
+    };
+    let walking = Action::Walk {
+        left: true,
+        back: false,
+    };
+    let a = Some("The opener.");
+    let b = Some("The reply.");
+    assert_eq!(show(0, walking, [a, None]), [None, None]);
+    assert_eq!(show(2, Action::Stand, [a, None]), [a, None]);
+    assert_eq!(show(9, Action::Stand, [None, b]), [a, None]);
+    // The engine may have finished this faster turn before the reader has.
+    assert_eq!(show(10, Action::Stand, [None, None]), [None, b]);
+    assert_eq!(show(11, walking, [None, b]), [None, None]);
+}
+
+#[test]
 fn quiet_neighbors_exchange_two_readable_turns_soon_after_launch() {
     let mut stage = stage();
     let scene = SceneState::uniform(16);
     let theme = &pixtuoid_scene::theme::GOLDMAN;
     let mut turns = Vec::new();
-    for sec in 0..18 {
+    let mut seen = std::collections::HashMap::new();
+    for sec in 0..21 {
         let frame = stage.frame(&scene, now() + Duration::from_secs(sec), theme);
         let mut speaking = frame.actors.iter().filter(|a| a.speech.is_some());
         if let Some(actor) = speaking.next() {
@@ -360,6 +400,7 @@ fn quiet_neighbors_exchange_two_readable_turns_soon_after_launch() {
             assert!(actor.resident);
             assert_ne!(actor.action, Action::Sleep, "wake before speaking");
             let turn = (actor.id, actor.speech.unwrap());
+            *seen.entry(turn).or_insert(0) += 1;
             if turns.last() != Some(&turn) {
                 turns.push(turn);
                 if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
@@ -381,6 +422,8 @@ fn quiet_neighbors_exchange_two_readable_turns_soon_after_launch() {
     );
     assert_ne!(turns[0].0, turns[1].0);
     assert_ne!(turns[0].1, turns[1].1);
+    assert_eq!(seen[&turns[0]], 8, "full reading time for the opener");
+    assert_eq!(seen[&turns[1]], 8, "full reading time for the reply");
     assert!(scene.agents.is_empty(), "dialogue is strictly display-only");
 }
 

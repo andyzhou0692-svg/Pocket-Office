@@ -116,10 +116,15 @@ only changes rooms on the same floor. If more than seven coworkers are idle on o
 another page; active and waiting sessions aren't subject to that limit.
 
 With the default pets enabled, the trading and regular floors have a corgi;
-Vivian’s executive room has a gray cat. These use your existing dog and cat
-names. Disabling a species hides it on its assigned floors.
+Vivian’s executive room has a gray cat. The corgi usually sits wagging or
+smiling between walks, sometimes sniffs around, and very occasionally rolls
+onto its back. An idle coworker passing within reach may stop to pet it.
+These use your existing dog and cat names. Disabling a species hides it on
+its assigned floors.
 
-Ambient conversations appear above coworkers who meet. In 200West, idle
+Ambient conversations appear above coworkers who meet. Each illustrated
+speech bubble gets eight seconds from when it appears, unless work or a
+departure interrupts the conversation. In 200West, idle
 neighbors also trade short remarks across their desks; someone working or
 waiting for approval won't join in. These lines are written for the office,
 not taken from your chats. **Tab** opens the live

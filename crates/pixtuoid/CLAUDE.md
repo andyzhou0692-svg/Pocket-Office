@@ -30,8 +30,10 @@ Keep the saved windowed rectangle for when the user leaves fullscreen.
 Its compact companion (`popup` or **O**) shares the event loop and source runtime;
 switching does not restart tracking, clear the pin, or reset the timer.
 The vertical elevator moves between floors, and horizontal paging is limited
-to the selected floor. Venue speech comes from the shared floor simulation;
-in 200West, `illustrated_stage/desk_chat.rs` fills quiet stretches with occasional
+to the selected floor. Venue speech comes from the shared floor simulation.
+The illustrated page holds a line from the moment both people are in earshot;
+it drops the line if they leave or resume work. Reading time is shared with desk chat.
+In 200West, `illustrated_stage/desk_chat.rs` fills quiet stretches with occasional
 two-turn exchanges between adjacent idle desks. It writes only to the drawn
 actors, and yields to venue speech, live activity, or a coworker walking away.
 The desktop inspector reuses the agent tree and the local Skills/Chats browser.
@@ -47,6 +49,9 @@ Illustrated walking is paced in room pixels, not terminal cells. The current
 leg continues at a stroll until the actor visibly reaches the destination,
 even if the underlying simulation is already there. Exits still finish
 within the reducer's existing departure window.
+The corgi's greeting briefly holds its own walk clock and the idle passerby's
+illustrated leg. Keep the interaction out of the reducer; a live work or
+waiting event must end it immediately.
 The illustrated trading and executive rooms use ordinary office walk destinations
 for breaks because the terminal prototypes for those floors have no waypoints.
 

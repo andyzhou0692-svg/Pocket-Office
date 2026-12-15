@@ -16,14 +16,19 @@ use pixtuoid_scene::{pose::Pose, theme::Theme};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
+mod corgi;
+pub(super) use corgi::CorgiPose;
 mod desk_chat;
 mod looks;
 mod movement;
 #[cfg(test)]
 mod tests;
+mod venue_chat;
 
 // Quiet rooms are capped even when every desk belongs to a real session.
 const IDLE_PER_PAGE: usize = 7;
+// The illustrated room is usually watched from the corner of the screen.
+const READING_TIME: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
@@ -39,6 +44,7 @@ pub(super) enum Action {
     Sit,
     Stand,
     Walk { left: bool, back: bool },
+    Pet { left: bool, elapsed_ms: u64 },
     Sleep,
     Coffee,
 }
@@ -75,6 +81,8 @@ pub(super) struct StagePet {
     pub at: Pt,
     pub moving: bool,
     pub left: bool,
+    pub corgi: CorgiPose,
+    pub action_ms: u64,
 }
 
 pub(super) struct StageFrame {
@@ -129,34 +137,13 @@ impl Nav {
 #[derive(Default)]
 struct PageEngine {
     sim: FloorSession,
+    corgi: corgi::Corgi,
     desk_chat: desk_chat::DeskChat,
+    venue_lines: Vec<venue_chat::Line>,
     routes: HashMap<AgentId, movement::Leg>,
     // Preserve each visitor's position from walk-out through return; a new arrival
     // must not push a speaker sideways in the middle of a line.
     visits: HashMap<AgentId, (Pt, Pt)>,
-}
-
-impl PageEngine {
-    fn arrived_at_venue(&self, a: &Actor) -> Option<Pt> {
-        let &(place, spot) = self.visits.get(&a.id)?;
-        (a.at == spot && matches!(a.action, Action::Stand | Action::Coffee)).then_some(place)
-    }
-
-    fn retain_conversations_in_earshot(&self, actors: &mut [Actor]) {
-        // The source simulation runs on a smaller floor. Its venue turn may begin
-        // while one of the illustrated guests is still walking to that meeting.
-        for i in 0..actors.len() {
-            if actors[i].speech.is_some()
-                && !self.arrived_at_venue(&actors[i]).is_some_and(|here| {
-                    actors
-                        .iter()
-                        .any(|a| a.id != actors[i].id && self.arrived_at_venue(a) == Some(here))
-                })
-            {
-                actors[i].speech = None;
-            }
-        }
-    }
 }
 
 fn destination(room: Room, motion: &MotionState) -> Option<Pt> {
@@ -399,7 +386,7 @@ impl Stage {
         let (floor, role, page, count, scene) = &pages[&self.current];
         let room = room(*role);
         let meta = FloorMeta::for_display_floor(*floor, ops);
-        let pets = self.pets_on_floor(room, &full, *floor, *page, now);
+        let mut pets = self.pets_on_floor(room, &full, *floor, *page, now);
         let engine = self.engines.entry(self.current).or_default();
         engine.routes.retain(|id, _| scene.agents.contains_key(id));
         // Camera-independent simulation viewport with enough ordinary office
@@ -448,6 +435,13 @@ impl Stage {
                         ActivityState::Idle => State::Idle,
                     }
                 };
+                if state == State::Idle {
+                    if let (Some(leg), Some(until)) =
+                        (engine.routes.get_mut(&id), engine.corgi.held_until(id, now))
+                    {
+                        leg.hold_through(until);
+                    }
+                }
                 let resolved = sim
                     .characters
                     .iter()
@@ -525,8 +519,16 @@ impl Stage {
                 });
             }
         }
-        engine.retain_conversations_in_earshot(&mut actors);
+        engine.retain_conversations_in_earshot(&mut actors, now);
         engine.desk_chat.update(&mut actors, room, now, theme);
+        if let Some(dog) = pets.iter_mut().find(|p| p.kind == StagePetKind::Dog) {
+            engine.corgi.encounter(
+                dog,
+                &mut actors,
+                now,
+                corgi::page_seed(*floor, self.current.1),
+            );
+        }
         actors.sort_by_key(|a| (a.at.y, a.id));
         StageFrame {
             role: *role,
@@ -559,14 +561,28 @@ impl Stage {
             let elapsed = now
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap_or_default();
+            let elapsed = if kind == StagePetKind::Dog {
+                self.engines
+                    .get(&self.current)
+                    .map_or(elapsed, |e| e.corgi.clock(now))
+            } else {
+                elapsed
+            };
             let (at, moving, left) =
                 movement::companion(room, marks.meeting, marks.printer, elapsed);
+            let (corgi, action_ms) = if kind == StagePetKind::Dog {
+                corgi::Corgi::action(elapsed, corgi::page_seed(floor, self.current.1))
+            } else {
+                (CorgiPose::Normal, 0)
+            };
             result.push(StagePet {
                 kind,
                 name: pet.name.clone(),
                 at,
                 moving,
                 left,
+                corgi,
+                action_ms,
             });
         }
         if let Some(presence) = full
@@ -583,6 +599,8 @@ impl Stage {
                 at,
                 moving,
                 left,
+                corgi: CorgiPose::Normal,
+                action_ms: 0,
             });
         }
         result

@@ -11,10 +11,14 @@ use std::sync::LazyLock;
 
 #[path = "illustrated_blit.rs"]
 pub(super) mod blit;
+#[path = "illustrated_corgi.rs"]
+mod corgi;
 #[path = "illustrated_dialogue.rs"]
 mod dialogue;
 #[path = "illustrated_morale.rs"]
 mod morale;
+#[path = "illustrated_petting.rs"]
+mod petting;
 
 const RAIL: u32 = 44;
 pub(super) const SIZE: (u32, u32) = (CANVAS.0, CANVAS.1 + RAIL);
@@ -128,7 +132,7 @@ impl Layer<'_> {
 }
 
 fn companion(kind: StagePetKind, tick: u64, left: bool) -> Result<&'static RgbaImage> {
-    const CELL: (u32, u32) = (64, 52);
+    const CELL: (u32, u32) = corgi::CELL;
     const PHASE_MS: u64 = 380;
     const COLS: usize = 4;
     static FRAMES: LazyLock<Result<Vec<RgbaImage>>> = LazyLock::new(|| {
@@ -164,7 +168,10 @@ fn companion(kind: StagePetKind, tick: u64, left: bool) -> Result<&'static RgbaI
 
 fn seated(room: Room, actor: &Actor) -> Option<Pose> {
     if actor.at != room.stations().get(actor.desk)?.feet()
-        || matches!(actor.action, Action::Walk { .. } | Action::Stand)
+        || matches!(
+            actor.action,
+            Action::Walk { .. } | Action::Pet { .. } | Action::Stand
+        )
     {
         return None;
     }
@@ -241,6 +248,7 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
         }
         let (left, back, clock) = match a.action {
             Action::Walk { left, back } => (left, back, tick.wrapping_add(a.id.raw() % 4096)),
+            Action::Pet { left, .. } => (left, false, 0),
             _ => (dialogue::faces_left(a, &frame.actors, room), false, 0),
         };
         let facing = match (left, back) {
@@ -249,29 +257,43 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             (true, false) => Direction::Left,
             (false, false) => Direction::Right,
         };
-        let art = if matches!(a.action, Action::Walk { .. }) {
+        let art = if matches!(a.action, Action::Walk { .. } | Action::Pet { .. }) {
             cast::walker(a.look, facing, clock)?
         } else {
             cast::standing(a.look, facing)?
         };
         // At the same depth a standing adult is about 1.4× the height from a
         // seated coworker's crown to shoes. Register the ankle, not the crop.
-        const WALK_SIZE: (u32, u32) = (96, 160);
         const FOOT: i32 = 154;
         let y = a.at.y - FOOT;
+        let art = cast::dress(a.look, art, false)?;
+        let art = if let Action::Pet { left, elapsed_ms } = a.action {
+            Cow::Owned(petting::pose(&art, left, elapsed_ms))
+        } else {
+            art
+        };
+        let (w, h) = art.dimensions();
         layers.push(Layer {
-            art: cast::dress(a.look, art, false)?,
-            x: a.at.x - WALK_SIZE.0 as i32 / 2,
+            art,
+            x: a.at.x - w as i32 / 2,
             y,
-            w: WALK_SIZE.0,
-            h: WALK_SIZE.1,
+            w,
+            h,
             depth: a.at.y,
             contact: true,
         });
         badges.push((a, a.at.x, y));
     }
     for p in &frame.pets {
-        let art = companion(p.kind, if p.moving { tick } else { 0 }, p.left)?;
+        let acting = if p.kind == StagePetKind::Dog {
+            corgi::action(p.corgi, p.action_ms, p.left)?
+        } else {
+            None
+        };
+        let art = match acting {
+            Some(cel) => cel,
+            None => companion(p.kind, if p.moving { tick } else { 0 }, p.left)?,
+        };
         layers.push(Layer {
             art: Cow::Borrowed(art),
             x: p.at.x - art.width() as i32 / 2,
@@ -515,10 +537,64 @@ mod tests {
             pets: vec![StagePet {
                 kind: StagePetKind::resident(room).0,
                 name: StagePetKind::resident(room).1.default_name().into(),
+                corgi: super::super::illustrated_stage::CorgiPose::Normal,
+                action_ms: 0,
                 moving: false,
                 left: false,
                 at: Pt { x: 784, y: 480 },
             }],
+        }
+    }
+
+    #[test]
+    fn corgi_activities_paint_in_the_office_without_reposing_the_cat_or_lobster() {
+        use super::super::illustrated_stage::CorgiPose;
+        let mut frame = frame(Room::Trading);
+        let sample = |frame: &StageFrame| {
+            let at = frame.pets[0].at;
+            let office = render(frame, 0, false).unwrap();
+            imageops::crop_imm(
+                &office,
+                at.x as u32 - corgi::CELL.0 / 2,
+                at.y as u32 - corgi::CELL.1,
+                corgi::CELL.0,
+                corgi::CELL.1,
+            )
+            .to_image()
+        };
+        for kind in [StagePetKind::Dog, StagePetKind::Cat, StagePetKind::Lobster] {
+            frame.pets[0].kind = kind;
+            frame.pets[0].corgi = CorgiPose::Normal;
+            let normal = sample(&frame);
+            frame.pets[0].corgi = CorgiPose::BellyRoll;
+            frame.pets[0].action_ms = CorgiPose::BellyRoll.duration_ms() / 2;
+            assert_eq!(sample(&frame) != normal, kind == StagePetKind::Dog);
+        }
+    }
+
+    #[test]
+    #[ignore = "writes a visual review sequence when explicitly requested"]
+    fn export_registered_corgi_actions() {
+        use super::super::illustrated_stage::CorgiPose;
+        let dir =
+            std::path::PathBuf::from(std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR").unwrap());
+        let mut frame = frame(Room::Trading);
+        let mut i = 0;
+        for (pose, duration) in [
+            (CorgiPose::Normal, 500),
+            (CorgiPose::SitWag, 1_600),
+            (CorgiPose::SitSmile, 1_400),
+            (CorgiPose::Sniff, 1_400),
+            (CorgiPose::BellyRoll, CorgiPose::BellyRoll.duration_ms()),
+        ] {
+            for ms in (0..duration).step_by(100) {
+                frame.pets[0].corgi = pose;
+                frame.pets[0].action_ms = ms;
+                let image = render(&frame, 0, false).unwrap();
+                let crop = imageops::crop_imm(&image, 614, 292, 340, 220).to_image();
+                crop.save(dir.join(format!("corgi-{i:04}.png"))).unwrap();
+                i += 1;
+            }
         }
     }
 

@@ -1,8 +1,9 @@
 //! A desk-side exchange bridges the long dwell before two coworkers meet at a venue.
-use super::{Action, Actor, AgentId, Duration, Room, State, SystemTime, Theme};
+use super::{
+    Action, Actor, AgentId, Duration, Room, State, SystemTime, Theme, READING_TIME as TURN,
+};
 
 const SETTLE: Duration = Duration::from_secs(3);
-const TURN: Duration = Duration::from_secs(4);
 const QUIET: Duration = Duration::from_secs(14);
 const EXCHANGES: &[[&str; 2]] = &[
     ["Where's my red pen?", "Behind your ear."],

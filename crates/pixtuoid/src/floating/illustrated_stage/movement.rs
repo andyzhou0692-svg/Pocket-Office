@@ -142,24 +142,28 @@ fn path(room: Room, start: Pt, end: Pt) -> Vec<Pt> {
 
 /// Animals stroll between registered props and pause on arrival. The clock
 /// animates only an already-present animal; it never establishes presence.
+pub(super) const COMPANION_STROLL_MS: u64 = 12_000;
+pub(super) const COMPANION_REST_MS: u64 = 8_000;
+pub(super) fn companion_phase(elapsed: Duration) -> (u64, u64) {
+    let half = COMPANION_STROLL_MS + COMPANION_REST_MS;
+    let ms = elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+    (ms / half, ms % half)
+}
+
 pub(super) fn companion(room: Room, start: Pt, end: Pt, elapsed: Duration) -> (Pt, bool, bool) {
-    const STROLL: Duration = Duration::from_secs(12);
-    const REST: Duration = Duration::from_secs(8);
-    let half = (STROLL + REST).as_millis();
-    let ms = elapsed.as_millis();
-    let (a, b) = if (ms / half).is_multiple_of(2) {
+    let (leg, into) = companion_phase(elapsed);
+    let (a, b) = if leg.is_multiple_of(2) {
         (start, end)
     } else {
         (end, start)
     };
-    let into = ms % half;
     let (at, heading) = position(
         &path(room, a, b),
-        into.min(STROLL.as_millis()) as f64 / STROLL.as_millis() as f64,
+        into.min(COMPANION_STROLL_MS) as f64 / COMPANION_STROLL_MS as f64,
     );
     (
         at,
-        into < STROLL.as_millis(),
+        into < COMPANION_STROLL_MS,
         matches!(heading, Action::Walk { left: true, .. }),
     )
 }
@@ -199,6 +203,10 @@ fn at_distance(points: &[Pt], mut d: f64) -> (Pt, Action) {
 }
 
 impl Leg {
+    pub(super) fn hold_through(&mut self, until: SystemTime) {
+        self.observed = self.observed.max(until);
+    }
+
     fn new(points: Vec<Pt>, observed: SystemTime) -> Self {
         Self {
             last: points[0],
