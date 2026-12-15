@@ -38,6 +38,35 @@ class MediaManifestTests(unittest.TestCase):
         self.assertLessEqual(captures, gen_media.NOT_GENERATED)
 
 
+class FixtureRenderTests(unittest.TestCase):
+    def test_snap_hero_and_proof_use_the_run_config_but_builds_do_not(self):
+        manifest = json.loads(gen_media.MANIFEST.read_text())
+        jobs = {job["kind"]: job for job in manifest}
+        frames = next(job for job in manifest if "frames" in job)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gen_media.subprocess, "run") as run:
+            root = Path(tmp)
+            user_config = root / "user-config"
+            with mock.patch.dict(gen_media.os.environ, {"XDG_CONFIG_HOME": str(user_config)}):
+                for run_number in range(2):
+                    work = root / str(run_number)
+                    work.mkdir()
+                    run.reset_mock()
+                    gen_media.run_render(frames, [root], work, {})
+                    gen_media.run_wasm_still(jobs["wasm-still"], [root], work, {})
+                    gen_media.run_proof(jobs["proof"], [], work, {})
+                    for call in run.call_args_list:
+                        command = call.args[0]
+                        if command[0] == "cargo":
+                            self.assertNotIn("env", call.kwargs)
+                        else:
+                            env = call.kwargs.get("env", gen_media.os.environ)
+                            config = Path(env["XDG_CONFIG_HOME"])
+                            self.assertEqual(config.parent, work, command)
+                            self.assertEqual(list(config.iterdir()), [])
+                            self.assertEqual(env["PATH"], gen_media.os.environ["PATH"])
+                    self.assertEqual(Path(gen_media.os.environ["XDG_CONFIG_HOME"]), user_config)
+
+
 class GifJobTests(unittest.TestCase):
     def test_run_gif_forwards_fixture_arguments_to_snapshot(self):
         calls = []

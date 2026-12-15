@@ -77,7 +77,15 @@ def expand_ref(ref):
     return json.loads((SITE_SRC / ref[1:]).read_text())
 
 
-def snap(out_path, *, cols, rows, hour, day=None, theme=None, weather=None,
+def fixture_render(work, cmd, **options):
+    # Committed art must not pick up a developer's personal sprite pack. Limit
+    # the override to the render child; Cargo and the other tools keep their config.
+    config = work / "fixture-config"
+    config.mkdir(exist_ok=True)
+    subprocess.run(cmd, check=True, env={**os.environ, "XDG_CONFIG_HOME": str(config)}, **options)
+
+
+def snap(out_path, *, work, cols, rows, hour, day=None, theme=None, weather=None,
          extra=(), gif=None):
     cmd = [str(SNAP), "--cols", str(cols), "--rows", str(rows), "--now-hour", str(hour)]
     if day is not None:
@@ -92,7 +100,7 @@ def snap(out_path, *, cols, rows, hour, day=None, theme=None, weather=None,
     cmd += [str(out_path)]
     # suppress the text preview on stdout; gif progress stays on stderr.
     # Inherits the process env (TZ=UTC, pinned in main) so renders are deterministic.
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+    fixture_render(work, cmd, stdout=subprocess.DEVNULL)
 
 
 def ffmpeg(*args):
@@ -111,13 +119,13 @@ def run_render(job, out_dirs, work, intermediates):
     if "frames" in job:
         for f in job["frames"]:
             for d in out_dirs:
-                snap(d / f"{f['name']}.png", cols=job["cols"], rows=job["rows"],
+                snap(d / f"{f['name']}.png", work=work, cols=job["cols"], rows=job["rows"],
                      hour=f["hour"], day=job.get("day"), theme=f.get("theme"),
                      weather=f.get("weather"))
         return
 
     raw = work / f"{job['id']}_raw.png"
-    snap(raw, cols=job["cols"], rows=job["rows"], hour=job["hour"], day=job.get("day"),
+    snap(raw, work=work, cols=job["cols"], rows=job["rows"], hour=job["hour"], day=job.get("day"),
          theme=job.get("theme"), weather=job.get("weather"), extra=job.get("extra", ()))
     intermediates[job["id"]] = raw  # crops read the unscaled render
 
@@ -161,7 +169,7 @@ def run_composite(job, out_dirs, work, intermediates):
     paths = []
     for i, theme in enumerate(themes):
         p = work / f"composite_{i}.png"
-        snap(p, cols=job["cols"], rows=job["rows"], hour=job["hour"], day=job.get("day"),
+        snap(p, work=work, cols=job["cols"], rows=job["rows"], hour=job["hour"], day=job.get("day"),
              theme=theme)
         paths.append(p)
 
@@ -192,7 +200,7 @@ def run_gif(job, out_dirs, work, intermediates):
         sys.exit("gifsicle not found — brew install gifsicle")
     for d in out_dirs:
         dst = d / f"{job['id']}.gif"
-        snap(dst, cols=job["cols"], rows=job["rows"], hour=job["hour"], day=job.get("day"),
+        snap(dst, work=work, cols=job["cols"], rows=job["rows"], hour=job["hour"], day=job.get("day"),
              theme=job.get("theme"), extra=job.get("extra", ()),
              gif={"duration": job["duration"], "fps": job["fps"]})
         # Palette reduction (NOT --lossy: it breaks gifsicle's inter-frame diff and
@@ -208,13 +216,13 @@ def run_matrix(job, out_dirs, work, intermediates):
     for item in items:
         for d in out_dirs:
             kwargs = {"theme": item} if axis == "theme" else {"weather": item}
-            snap(d / f"{axis}_{item}.png", cols=job["cols"], rows=job["rows"],
+            snap(d / f"{axis}_{item}.png", work=work, cols=job["cols"], rows=job["rows"],
                  hour=job["hour"], **kwargs)
 
 
 def run_clip(job, out_dirs, work, intermediates):
     gif = work / f"{job['id']}.gif"
-    snap(gif, cols=job["cols"], rows=job["rows"], hour=job["hour"],
+    snap(gif, work=work, cols=job["cols"], rows=job["rows"], hour=job["hour"],
          day=job.get("day"), theme=job.get("theme"), weather=job.get("weather"),
          extra=job.get("extra", ()), gif={"duration": job["duration"], "fps": job["fps"]})
     fps = job["fps"]
@@ -286,13 +294,13 @@ def run_wasm_still(job, out_dirs, work, intermediates):
     if "seed" in job:
         extra += ["--seed", str(job["seed"])]
     for d in out_dirs:
-        subprocess.run(
+        fixture_render(
+            work,
             [str(ROOT / "target/release/examples/hero_still"),
              str(d / f"{job['id']}.png"),
              "--width", str(job["w"]), "--height", str(job["h"]),
              "--advance-ms", str(job["advance_ms"]),
              *extra],
-            check=True,
         )
 
 
@@ -307,13 +315,14 @@ def run_proof(job, out_dirs, work, intermediates):
     # of the timeline (through the poster frame) yields the identical poster.
     secs = int(job["poster"]) + 2 if CHECK_MODE else job["duration"]
     frames = work / "proof-frames"
-    subprocess.run(
+    fixture_render(
+        work,
         [str(SNAP), "--proof", str(ROOT / job["fixture"]),
          "--frames-dir", str(frames),
          "--proof-fps", str(fps), "--proof-secs", str(secs),
          "--cols", str(job["cols"]), "--rows", str(job["rows"]),
          "--now-hour", str(job["hour"]), "--theme", job["theme"], "--weather", "clear"],
-        check=True, stdout=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
     )
     scale = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
     for layout, suffix in (("wide", ""), ("tall", "-tall")):
