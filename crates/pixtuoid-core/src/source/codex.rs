@@ -306,10 +306,8 @@ pub fn derive_codex_label(_path: &Path, source: &str, cwd: &Path) -> String {
     crate::source::decoder::derive_prefixed_label(source, cwd)
 }
 
-/// The Codex home dir — honors `CODEX_HOME` when it points at an existing dir,
-/// else `~/.codex` (codex's own precedence). The public entry the installer
-/// routes its `config.toml` path through too, so the watched sessions root and
-/// the installed-hook config can never disagree. See `crate::platform::codex_home`.
+/// The home used to watch Codex sessions: an existing `CODEX_HOME` directory
+/// or `~/.codex`. Its read-only fallback is not suitable for config writes.
 pub fn codex_home() -> PathBuf {
     crate::platform::codex_home()
 }

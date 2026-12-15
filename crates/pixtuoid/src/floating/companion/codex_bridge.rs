@@ -20,7 +20,7 @@ impl Listener {
 mod local {
     use super::super::approvals::Request;
     use serde::{Deserialize, Serialize};
-    use std::collections::HashMap;
+    use std::collections::VecDeque;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Read as _};
     use std::os::unix::fs::{
@@ -33,7 +33,7 @@ mod local {
     const SOCKET: &str = "approvals.sock";
     const MAX_HOOK_BYTES: u64 = 256 * 1024;
     const MAX_DATAGRAM: usize = 2048;
-    const MAX_PENDING: usize = 64;
+    pub(super) const MAX_PENDING: usize = 64;
     const MAX_PER_TICK: usize = 256;
     // If an approval's terminal is killed there may be no matching stop hook.
     pub(super) const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
@@ -158,19 +158,25 @@ mod local {
     }
 
     struct Waiting {
+        session: String,
+        call: Option<String>,
         since: Instant,
         tool: Option<String>,
         title: String,
     }
     #[derive(Default)]
-    pub(super) struct Pending(HashMap<(String, Option<String>), Waiting>);
+    pub(super) struct Pending(VecDeque<Waiting>);
 
     impl Pending {
         pub(super) fn apply(&mut self, n: Notice, now: Instant) {
             match n.event {
                 Event::Ask => {
-                    let key = (n.session.clone(), n.call);
-                    if self.0.len() >= MAX_PENDING && !self.0.contains_key(&key) {
+                    let replay = n.call.as_ref().and_then(|id| {
+                        self.0
+                            .iter()
+                            .position(|w| w.session == n.session && w.call.as_ref() == Some(id))
+                    });
+                    if self.0.len() >= MAX_PENDING && replay.is_none() {
                         return;
                     }
                     let project = n.project.unwrap_or_else(|| {
@@ -181,36 +187,56 @@ mod local {
                         "{project} · {}",
                         n.tool.as_deref().unwrap_or("Permission requested")
                     );
-                    self.0.insert(
-                        key,
-                        Waiting {
-                            since: now,
-                            tool: n.tool,
-                            title,
-                        },
-                    );
+                    let waiting = Waiting {
+                        session: n.session,
+                        call: n.call,
+                        since: now,
+                        tool: n.tool,
+                        title,
+                    };
+                    if let Some(index) = replay {
+                        self.0[index] = waiting;
+                    } else {
+                        self.0.push_back(waiting);
+                    }
                 }
-                Event::End => self.0.retain(|(s, _), _| s != &n.session),
-                Event::Executed => self.0.retain(|(s, c), pending| {
-                    if s != &n.session {
-                        return true;
+                Event::End => self.0.retain(|w| w.session != n.session),
+                Event::Executed => {
+                    // An ask can lack an ID even when its completion has one.
+                    // Fall back only to the oldest anonymous ask for this tool.
+                    let mut candidates = self
+                        .0
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, w)| w.session == n.session);
+                    let matched = n
+                        .call
+                        .as_ref()
+                        .and_then(|id| {
+                            candidates
+                                .clone()
+                                .find(|(_, w)| w.call.as_ref() == Some(id))
+                        })
+                        .or_else(|| {
+                            n.tool.as_ref().and_then(|tool| {
+                                candidates.find(|(_, w)| {
+                                    w.call.is_none() && w.tool.as_ref() == Some(tool)
+                                })
+                            })
+                        });
+                    if let Some((index, _)) = matched {
+                        self.0.remove(index);
                     }
-                    if let Some(id) = c {
-                        return n.call.as_ref() != Some(id);
-                    }
-                    n.tool.is_none() || n.tool != pending.tool
-                }),
+                }
             }
         }
 
         pub(super) fn list(&mut self, now: Instant) -> Vec<Request> {
             self.0
-                .retain(|_, w| now.saturating_duration_since(w.since) < STALE_AFTER);
-            let mut items: Vec<_> = self.0.iter().collect();
-            items.sort_by(|(ka, a), (kb, b)| a.since.cmp(&b.since).then(ka.cmp(kb)));
-            items
-                .into_iter()
-                .map(|(_, w)| Request {
+                .retain(|w| now.saturating_duration_since(w.since) < STALE_AFTER);
+            self.0
+                .iter()
+                .map(|w| Request {
                     source: "Codex",
                     title: w.title.clone(),
                 })
@@ -302,6 +328,94 @@ mod tests {
     use super::local::*;
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::Instant;
+
+    fn hook(
+        pending: &mut Pending,
+        now: Instant,
+        event: &str,
+        tool: &str,
+        project: &str,
+        id: Option<&str>,
+    ) {
+        let notice = serde_json::json!({
+            "hook_event_name": event, "session_id": "session-a", "tool_name": tool,
+            "cwd": format!("/work/{project}"), "tool_use_id": id,
+        });
+        pending.apply(decode(&serde_json::to_vec(&notice).unwrap()).unwrap(), now);
+    }
+
+    fn titles(pending: &mut Pending, now: Instant) -> Vec<String> {
+        pending.list(now).into_iter().map(|p| p.title).collect()
+    }
+
+    #[test]
+    fn anonymous_asks_at_the_same_tick_are_fifo_and_finish_one_at_a_time() {
+        let mut p = Pending::default();
+        let t = Instant::now();
+        hook(&mut p, t, "PermissionRequest", "Bash", "first", None);
+        hook(&mut p, t, "PermissionRequest", "Read", "second", None);
+        hook(&mut p, t, "PermissionRequest", "Bash", "third", None);
+        assert_eq!(
+            titles(&mut p, t),
+            ["first · Bash", "second · Read", "third · Bash"]
+        );
+        hook(&mut p, t, "PostToolUse", "Bash", "", None);
+        assert_eq!(titles(&mut p, t), ["second · Read", "third · Bash"]);
+        hook(
+            &mut p,
+            t,
+            "PostToolUse",
+            "Bash",
+            "",
+            Some("assigned-at-completion"),
+        );
+        assert_eq!(titles(&mut p, t), ["second · Read"]);
+    }
+
+    #[test]
+    fn execution_prefers_exact_id_and_never_clears_an_unrelated_identified_call() {
+        let mut p = Pending::default();
+        let t = Instant::now();
+        hook(&mut p, t, "PermissionRequest", "Bash", "anonymous", None);
+        hook(
+            &mut p,
+            t,
+            "PermissionRequest",
+            "Bash",
+            "identified",
+            Some("u1"),
+        );
+        hook(
+            &mut p,
+            t,
+            "PermissionRequest",
+            "Bash",
+            "identified",
+            Some("u1"),
+        );
+        hook(&mut p, t, "PermissionRequest", "Read", "other", Some("u2"));
+        hook(&mut p, t, "PostToolUse", "Bash", "", Some("u1"));
+        assert_eq!(titles(&mut p, t), ["anonymous · Bash", "other · Read"]);
+        hook(&mut p, t, "PostToolUse", "Read", "", Some("u3"));
+        hook(&mut p, t, "PostToolUse", "Read", "", None);
+        assert_eq!(titles(&mut p, t), ["anonymous · Bash", "other · Read"]);
+    }
+
+    #[test]
+    fn anonymous_asks_remain_bounded_and_never_displace_waiting_requests() {
+        let mut p = Pending::default();
+        let t = Instant::now();
+        for i in 0..=MAX_PENDING {
+            hook(&mut p, t, "PermissionRequest", "Read", &i.to_string(), None);
+        }
+        let items = titles(&mut p, t);
+        assert_eq!(items.len(), MAX_PENDING);
+        assert_eq!(items[0], "0 · Read");
+        assert_eq!(
+            items[MAX_PENDING - 1],
+            format!("{} · Read", MAX_PENDING - 1)
+        );
+    }
 
     #[test]
     fn real_permission_events_survive_a_second_popup_and_never_disclose_arguments() {

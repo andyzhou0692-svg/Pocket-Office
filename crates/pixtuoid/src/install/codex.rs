@@ -21,7 +21,7 @@ pub fn default_config_path() -> Result<PathBuf> {
     // The read-only watcher can fall back on a broken override; a writer
     // must not silently install or remove hooks in a different profile.
     match std::env::var("CODEX_HOME") {
-        Ok(value) if !value.trim().is_empty() => {
+        Ok(value) if !value.is_empty() => {
             let dir = PathBuf::from(value);
             anyhow::ensure!(dir.is_dir(), "CODEX_HOME is not an existing directory");
             Ok(dir.join("config.toml"))
@@ -553,7 +553,7 @@ command = "/hand/written/pixtuoid-hook"
         // Writes must never silently target another profile.
         let non_dir = root.path().join("not-a-dir");
         std::fs::write(&non_dir, "").unwrap();
-        for invalid in [root.path().join("missing"), non_dir] {
+        for invalid in [root.path().join("missing"), non_dir, PathBuf::from("   ")] {
             std::env::set_var("CODEX_HOME", invalid);
             assert!(
                 default_config_path().is_err(),
