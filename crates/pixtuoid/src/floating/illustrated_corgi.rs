@@ -130,6 +130,12 @@ mod tests {
             let right = sprite(id, false).unwrap();
             assert_eq!(right.dimensions(), CELL);
             assert_eq!(*sprite(id, true).unwrap(), imageops::flip_horizontal(right));
+            assert!(
+                (0..right.height()).all(|y| [0, right.width() - 1]
+                    .iter()
+                    .all(|&x| right.get_pixel(x, y)[3] < 128)),
+                "{id:?} silhouette clipped by a neighboring cel"
+            );
             let ys = right
                 .enumerate_pixels()
                 .filter(|(_, _, p)| p[3] > 128)
@@ -137,6 +143,43 @@ mod tests {
             assert!(ys.clone().count() > 300, "{id:?} empty");
             assert_eq!(ys.max(), Some(CELL.1 - 3), "{id:?} feet drift");
             assert!(signatures.insert(right.as_raw()), "identical {id:?}");
+        }
+    }
+
+    #[test]
+    fn walking_corgi_has_a_visible_unclipped_tail() {
+        use super::super::{companion, StagePetKind};
+        // Sample the live painter rather than assuming a particular atlas row or phase index.
+        for tick in (0..2_000).step_by(100) {
+            let dog = companion(StagePetKind::Dog, tick, false).unwrap();
+            let (w, h) = dog.dimensions();
+            let top = |xs: std::ops::Range<u32>| {
+                (0..h)
+                    .find(|&y| xs.clone().any(|x| dog.get_pixel(x, y)[3] >= 128))
+                    .unwrap()
+            };
+            let rear = |ys: std::ops::Range<u32>| {
+                (0..w)
+                    .find(|&x| ys.clone().any(|y| dog.get_pixel(x, y)[3] >= 128))
+                    .unwrap()
+            };
+            let tail = top(0..w / 4);
+            let back = top(w / 3..w * 2 / 5);
+            let ears = top(w / 2..w);
+            let hind_foot = rear(h * 7 / 8..h);
+            let trailing_tip = rear(ears..h * 7 / 8);
+            // A neutral tail can extend behind the hock instead of being carried high.
+            let reach = back
+                .saturating_sub(tail)
+                .max(hind_foot.saturating_sub(trailing_tip));
+            assert!(
+                tail > ears && reach >= h / 8,
+                "at {tick}ms: tail height {tail} vs ears {ears}; tail extends {reach} px"
+            );
+            assert!(
+                (0..h).all(|y| dog.get_pixel(0, y)[3] < 128),
+                "at {tick}ms: tail clipped at the rear edge"
+            );
         }
     }
 
