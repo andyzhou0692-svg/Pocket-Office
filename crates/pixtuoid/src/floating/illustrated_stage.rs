@@ -1,6 +1,6 @@
 //! One view over the ordinary reducer and its existing ambient cast. A page has
 //! its own engine session because local desk zero on another page is another chair.
-use super::illustrated_cast::Look;
+use super::illustrated_cast::{canonical, Look};
 use super::illustrated_room::{Pt, Room};
 use crate::runtime::VisualCoworkers;
 use pixtuoid_core::sprite::format::Pack;
@@ -13,7 +13,7 @@ use pixtuoid_scene::floor::{
 use pixtuoid_scene::motion::{MotionState, WanderKind, WanderPhase};
 use pixtuoid_scene::pet::{Pet, PetKind};
 use pixtuoid_scene::{pose::Pose, theme::Theme};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 mod desk_chat;
@@ -268,6 +268,18 @@ impl Stage {
             ))
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let mut full = self.cast.render_paged_scene(raw, now);
+        // Ambient stand-ins cover absent people, not second shifts of a live
+        // session. Compare canonical roster names, not exact titles or lineage.
+        let present: HashSet<_> = full
+            .agents
+            .values()
+            .filter(|s| raw.is_live_generation(s.agent_id, s.created_at))
+            .filter_map(|s| canonical(&s.label))
+            .collect();
+        full.agents.retain(|id, s| {
+            raw.agents.contains_key(id)
+                || !canonical(&s.label).is_some_and(|name| present.contains(name))
+        });
         for (&id, display) in &mut full.agents {
             if !raw.is_live_generation(id, display.created_at) {
                 // A resident was already in the building when the view opened:
@@ -290,10 +302,7 @@ impl Stage {
         let executive = full
             .agents
             .values()
-            .filter(|s| {
-                s.parent_id.is_none()
-                    && super::illustrated_cast::canonical(&s.label) == Some("Vivian")
-            })
+            .filter(|s| s.parent_id.is_none() && canonical(&s.label) == Some("Vivian"))
             .max_by_key(|s| {
                 (
                     raw.is_live_generation(s.agent_id, s.created_at),

@@ -483,6 +483,46 @@ fn cold_office_residents_start_in_their_own_chairs_then_wander() {
 }
 
 #[test]
+fn real_tom_suppresses_only_his_ambient_standin_across_titles_and_lineage() {
+    for (label, child, ambient, standin_expected) in [
+        ("Tom", false, "Tom (Head of IBD)", false),
+        ("Tom (ops)", true, "Tom (Head of IBD)", false),
+        ("Tom Jacobs", false, "Tom (Head of IBD)", true),
+        ("Tom", false, "Kai", true),
+    ] {
+        let mut scene = SceneState::uniform(16);
+        let mut reducer = Reducer::new();
+        let id = real(&mut scene, &mut reducer, "codex", "live-tom");
+        let parent = if child {
+            Some(real(&mut scene, &mut reducer, "codex", "other-root"))
+        } else {
+            None
+        };
+        let slot = scene.agents.get_mut(&id).unwrap();
+        slot.label = label.into();
+        slot.parent_id = parent;
+        let mut stage = Stage::new(
+            BTreeMap::from([("tom".into(), ambient.into())]),
+            vec![],
+            pixtuoid_scene::embedded_pack::load_sprite_pack(None).unwrap(),
+        );
+        let frame = stage.frame(&scene, now(), &pixtuoid_scene::theme::GOLDMAN);
+        assert!(frame
+            .actors
+            .iter()
+            .any(|a| a.id == id && !a.resident && a.label == label));
+        assert_eq!(
+            frame
+                .actors
+                .iter()
+                .any(|a| a.resident && a.label == ambient),
+            standin_expected,
+            "real {label:?}, child={child}, ambient {ambient:?}"
+        );
+    }
+}
+
+#[test]
 fn simultaneous_namesakes_keep_their_labels_but_only_one_has_the_named_art() {
     let mut scene = SceneState::uniform(16);
     let mut reducer = Reducer::new();
