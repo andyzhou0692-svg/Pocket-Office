@@ -36,10 +36,13 @@ git clone https://github.com/andyzhou0692-svg/Pocket-Office.git
 cd Pocket-Office
 cargo build --locked --release -p pixtuoid -p pixtuoid-hook
 sh crates/pixtuoid/scripts/install-built.sh target/release "$HOME/.local/bin"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 <!-- install:end -->
 
-If you’re upgrading, quit the old office before relaunching. The installer places the same hook helper under both names (`pocket-office-hook` and `pixtuoid-hook`) so existing connections can keep calling it. It doesn’t edit your settings or register hooks.
+If a new terminal doesn’t recognize `pocket-office`, add the `export PATH` line above to your shell profile (on a Mac using zsh, `~/.zshrc`). The installer doesn’t change your shell or app settings.
+
+If you’re upgrading, quit the old office before relaunching. The installer places the same hook helper under both names (`pocket-office-hook` and `pixtuoid-hook`) so existing connections can keep calling it. It doesn’t register hooks.
 
 Launch it:
 

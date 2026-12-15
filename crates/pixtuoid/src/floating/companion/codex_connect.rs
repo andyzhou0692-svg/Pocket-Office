@@ -3,7 +3,9 @@
 //! the user's hook policies, trust decisions, or someone else's handler.
 use std::path::Path;
 
-use crate::install::{codex::default_config_path, io::lock_config, merge::hook_path_str};
+use crate::install::{
+    codex::default_config_path, io::lock_config, merge::hook_path_str, shell_single_quote,
+};
 use anyhow::{bail, ensure, Context, Result};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
@@ -47,7 +49,19 @@ fn owned_group(command: &str) -> InlineTable {
     group
 }
 
-fn is_ours(group: &InlineTable, command: &str) -> Result<bool> {
+struct ObserverCommands {
+    current: String,
+    retired: String,
+}
+
+// Only the first exact current registration survives connect. Disconnect drops
+// both known shapes; a look-alike aborts the entire edit before anything is saved.
+fn should_prune(
+    group: &InlineTable,
+    commands: &ObserverCommands,
+    enable: bool,
+    kept_current: &mut bool,
+) -> Result<bool> {
     let handlers = group
         .get("hooks")
         .and_then(Value::as_array)
@@ -57,7 +71,9 @@ fn is_ours(group: &InlineTable, command: &str) -> Result<bool> {
             .as_inline_table()
             .context("unsupported non-table hook handler; configuration not changed")?;
         let marker = h.get("statusMessage").and_then(Value::as_str) == Some(MARKER);
-        let matches_command = h.get("command").and_then(Value::as_str) == Some(command);
+        let cmd = h.get("command").and_then(Value::as_str);
+        let current = cmd == Some(commands.current.as_str());
+        let matches_command = current || cmd == Some(commands.retired.as_str());
         if marker || matches_command {
             ensure!(
                 marker
@@ -69,6 +85,10 @@ fn is_ours(group: &InlineTable, command: &str) -> Result<bool> {
                     && h.get("timeout").and_then(Value::as_integer) == Some(TIMEOUT_SECONDS),
                 "Vivian hook has a different path or was edited; configuration not changed"
             );
+            if enable && current && !*kept_current {
+                *kept_current = true;
+                return Ok(false);
+            }
             return Ok(true);
         }
     }
@@ -80,12 +100,19 @@ fn edit(text: &str, enable: bool, path: &Path) -> Result<Option<String>> {
         path.is_absolute(),
         "the Vivian observer executable must have an absolute path"
     );
+    let retired = path.with_file_name("pocket-office-popup");
     let path = hook_path_str(path)?;
     ensure!(
         !path.contains(['\n', '\r', '\0']),
         "unexpected control character in observer executable path"
     );
-    let command = format!("'{}' popup --codex-event", path.replace('\'', "'\\''"));
+    let commands = ObserverCommands {
+        current: format!("{} popup --codex-event", shell_single_quote(path)),
+        retired: format!(
+            "{} --codex-event",
+            shell_single_quote(hook_path_str(&retired)?)
+        ),
+    };
     let mut doc = text
         .parse::<DocumentMut>()
         .context("invalid Codex TOML; configuration not changed")?;
@@ -114,46 +141,47 @@ fn edit(text: &str, enable: bool, path: &Path) -> Result<Option<String>> {
         let entry = hooks
             .get_mut(event)
             .context("hook table entry disappeared")?;
+        let mut kept_current = false;
+        let mut prune = Vec::new();
         match entry {
             Item::ArrayOfTables(groups) => {
-                let mut ours = Vec::new();
                 for (i, group) in groups.iter().enumerate() {
-                    if is_ours(&group.clone().into_inline_table(), &command)? {
-                        ours.push(i);
+                    if should_prune(
+                        &group.clone().into_inline_table(),
+                        &commands,
+                        enable,
+                        &mut kept_current,
+                    )? {
+                        prune.push(i);
                     }
                 }
-                if enable && ours.is_empty() {
-                    groups.push(owned_group(&command).into_table());
-                    changed = true;
+                let removed = !prune.is_empty();
+                changed |= removed;
+                for i in prune.into_iter().rev() {
+                    groups.remove(i);
                 }
-                if !enable && !ours.is_empty() {
-                    for i in ours.into_iter().rev() {
-                        groups.remove(i);
-                    }
-                    if groups.is_empty() {
-                        hooks.remove(event);
-                    }
+                if enable && !kept_current {
+                    groups.push(owned_group(&commands.current).into_table());
                     changed = true;
+                } else if removed && groups.is_empty() {
+                    hooks.remove(event);
                 }
             }
             Item::Value(Value::Array(groups)) => {
-                let mut ours = Vec::new();
                 for (i, group) in groups.iter().enumerate() {
                     let group = group
                         .as_inline_table()
                         .context("unsupported hook array entry; configuration not changed")?;
-                    if is_ours(group, &command)? {
-                        ours.push(i);
+                    if should_prune(group, &commands, enable, &mut kept_current)? {
+                        prune.push(i);
                     }
                 }
-                if enable && ours.is_empty() {
-                    groups.push(Value::InlineTable(owned_group(&command)));
-                    changed = true;
+                changed |= !prune.is_empty();
+                for i in prune.into_iter().rev() {
+                    groups.remove(i);
                 }
-                if !enable && !ours.is_empty() {
-                    for i in ours.into_iter().rev() {
-                        groups.remove(i);
-                    }
+                if enable && !kept_current {
+                    groups.push(Value::InlineTable(owned_group(&commands.current)));
                     changed = true;
                 }
             }
@@ -195,6 +223,52 @@ mod tests {
             );
         }
         assert_eq!(edit(&installed, false, path()).unwrap().unwrap(), EXISTING);
+    }
+
+    #[test]
+    fn upgrades_or_removes_only_the_exact_retired_sibling_observer() {
+        let installed = edit(EXISTING, true, path()).unwrap().unwrap();
+        let legacy = installed
+            .replace("bin/preview", "bin/pocket-office-popup")
+            .replace(" popup --codex-event", " --codex-event");
+        let migrated = edit(&legacy, true, path()).unwrap().unwrap();
+        assert_eq!(edit(&migrated, true, path()).unwrap(), None);
+        assert_eq!(edit(&legacy, false, path()).unwrap().unwrap(), EXISTING);
+        assert_eq!(
+            toml::from_str::<toml::Value>(&migrated).unwrap(),
+            toml::from_str::<toml::Value>(&installed).unwrap()
+        );
+        for mode in [true, false] {
+            for ambiguous in [
+                legacy.replace("bin/pocket-office-popup", "elsewhere/pocket-office-popup"),
+                legacy.replace(MARKER, "someone else's observer"),
+                legacy.replacen("timeout = 1", "timeout = 2", 1),
+            ] {
+                assert!(edit(&ambiguous, mode, path()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_current_and_retired_observers_leave_exactly_one_on_connect() {
+        let path = Path::new("/bin/pocket-office");
+        let old = owned_group("'/bin/pocket-office-popup' --codex-event");
+        let current = owned_group("'/bin/pocket-office' popup --codex-event");
+        let fixture = format!("[hooks]\nStop = [{old}, {current}, {current}]\n");
+        let migrated = edit(&fixture, true, path).unwrap().unwrap();
+        let doc = toml::from_str::<toml::Value>(&migrated).unwrap();
+        for event in EVENTS {
+            let groups = doc["hooks"][event].as_array().unwrap();
+            assert_eq!(groups.len(), 1);
+            assert_eq!(
+                groups[0]["hooks"][0]["command"].as_str(),
+                Some("'/bin/pocket-office' popup --codex-event")
+            );
+        }
+        assert_eq!(edit(&migrated, true, path).unwrap(), None);
+        let cleared = edit(&fixture, false, path).unwrap().unwrap();
+        let doc = toml::from_str::<toml::Value>(&cleared).unwrap();
+        assert!(doc["hooks"]["Stop"].as_array().unwrap().is_empty());
     }
 
     #[test]

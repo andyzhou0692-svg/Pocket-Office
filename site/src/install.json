@@ -7,7 +7,8 @@
       "git clone https://github.com/andyzhou0692-svg/Pocket-Office.git",
       "cd Pocket-Office",
       "cargo build --locked --release -p pixtuoid -p pixtuoid-hook",
-      "sh crates/pixtuoid/scripts/install-built.sh target/release \"$HOME/.local/bin\""
+      "sh crates/pixtuoid/scripts/install-built.sh target/release \"$HOME/.local/bin\"",
+      "export PATH=\"$HOME/.local/bin:$PATH\""
     ],
     "readme": true
   }

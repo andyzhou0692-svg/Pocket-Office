@@ -139,7 +139,11 @@ From the illustrated office, press **O** or click **O popup** in the bottom bar
 to open Vivian’s compact companion. Press **O** to return to the same office.
 The companion keeps its pin and focus timer when switching, and only reports
 approval requests; it cannot grant them. The optional Codex approval observer
-requires explicit setup and is never installed by switching views.
+is never installed by switching views. To opt in, run
+`pocket-office popup connect-codex`; to remove it, run
+`pocket-office popup disconnect-codex`. These commands manage the observer;
+they don't open a window. If Codex asks you to review a new or updated hook,
+use `/hooks` in Codex.
 
 On first launch, the window shows how to connect your coding tools. Close the
 window, run `pocket-office run` in a terminal and choose the sources to connect.
