@@ -164,6 +164,45 @@ fn crossing_past_the_nose_is_one_pass_not_a_second_lottery_at_the_tail() {
 }
 
 #[test]
+fn a_crossing_walker_or_a_belly_roll_has_priority_over_a_lucky_greeting() {
+    let time = SystemTime::UNIX_EPOCH;
+    let at = Pt { x: 350, y: 400 };
+    let beside = Pt {
+        x: at.x + CONTACT_NEAR,
+        ..at
+    };
+    let visitor = walker("available", beside);
+    let lucky_seed = (0..1000)
+        .find(|s| splitmix64(visitor.id.raw() ^ 1 ^ s).is_multiple_of(GREET_ODDS))
+        .unwrap();
+    let crossing = Pt {
+        x: at.x - WALKER_CLEARANCE + 1,
+        ..at
+    };
+    for (pose, crossing_y, should_greet) in [
+        (CorgiPose::Normal, crossing.y, false),
+        (CorgiPose::BellyRoll, crossing.y + SHOULDER_CLEARANCE, false),
+        (CorgiPose::Normal, crossing.y + SHOULDER_CLEARANCE, true),
+    ] {
+        let mut c = Corgi::default();
+        let mut p = dog(at);
+        p.corgi = pose;
+        let mut actors = [
+            walker("available", beside),
+            walker(
+                "passing",
+                Pt {
+                    y: crossing_y,
+                    ..crossing
+                },
+            ),
+        ];
+        c.encounter(&mut p, &mut actors, time, lucky_seed);
+        assert_eq!(c.greeting.is_some(), should_greet);
+    }
+}
+
+#[test]
 fn a_real_aisle_greeting_holds_both_feet_then_walks_on() {
     use super::super::{Pet, PetKind, Stage};
     use crate::floating::illustrated;
@@ -214,6 +253,10 @@ fn a_real_aisle_greeting_holds_both_feet_then_walks_on() {
             }
             continue;
         };
+        if ms >= start + CorgiPose::BeingPetted.duration_ms() {
+            let actor = frame.actors.iter().find(|a| a.id == id).unwrap();
+            resumed |= matches!(actor.action, Action::Walk { .. }) && actor.at != actor_at;
+        }
         if let Some(dir) = &output {
             previous.push_back((ms, frame));
             for (t, f) in previous.drain(..) {
@@ -224,18 +267,11 @@ fn a_real_aisle_greeting_holds_both_feet_then_walks_on() {
                     .to_image()
                     .save(dir.join(format!("greet-{samples:03}.png")))
                     .unwrap();
-                if ms == start + 500 {
+                if t == start + 500 {
                     image.save(dir.join("greeting-office.png")).unwrap();
                 }
                 samples += 1;
-                if t >= start + CorgiPose::BeingPetted.duration_ms() {
-                    let actor = f.actors.iter().find(|a| a.id == id).unwrap();
-                    resumed |= matches!(actor.action, Action::Walk { .. }) && actor.at != actor_at;
-                }
             }
-        } else if ms >= start + CorgiPose::BeingPetted.duration_ms() {
-            let actor = frame.actors.iter().find(|a| a.id == id).unwrap();
-            resumed |= matches!(actor.action, Action::Walk { .. }) && actor.at != actor_at;
         }
         if ms > start + CorgiPose::BeingPetted.duration_ms() + 1600 {
             break;
