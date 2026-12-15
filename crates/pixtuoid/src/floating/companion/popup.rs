@@ -6,6 +6,7 @@ use super::approvals::{Feed, Status};
 use super::codex_bridge::Listener;
 use anyhow::{anyhow, Result};
 use model::{Control, Model};
+pub(in crate::floating) use paint::snapshot;
 use paint::Hit;
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
@@ -20,6 +21,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 pub(super) const SIZE: (u32, u32) = (408, 236);
+
 const FEED_POLL: Duration = Duration::from_secs(2);
 
 fn window_attrs() -> WindowAttributes {

@@ -130,7 +130,9 @@ display-line authority (`starText`), unit-tested on its null-stars arm since
 - `public/wasm/` is the live-office backdrop's engine — a GENERATED, COMMITTED
   artifact built from the `pixtuoid-web` crate by `just gen-wasm` (wasm +
   wasm-bindgen JS glue, size- and pair-gated — a sha256 manifest pins the
-  wasm/glue ABI pair — by `gen-wasm-check` in the Rust CI).
+  wasm/glue ABI pair — by `gen-wasm-check` in the Rust CI). Site CI also
+  loads the committed pair and renders each theme in `src/themes.json`:
+  a coherent but stale bundle can silently treat a new theme as an unknown name.
   `components/OfficeBackdrop.astro` dynamically `import()`s it at runtime
   (cover-first on the boot path — the canvas covers the baked poster with its
   OWN `var(--bg)` tone, then FLOOR-ROLLS the live office up out of that tone once

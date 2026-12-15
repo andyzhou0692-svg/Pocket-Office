@@ -59,8 +59,8 @@ pub fn release_notes(version: &str) -> Option<&'static [&'static str]> {
         // brace would silently break if the indentation ever shifted.
         // [bump-inject-here]
         "0.24.0" => Some(&[
-            "Waterfront Studio is a new floating office for one Codex chat. Start it with the waterfront command; your regular 200West office stays unchanged.",
-            "Bind Vivian to a specific chat with --session, and watch her work, wait for approval, or rest as that chat changes.",
+            "Pocket Office now opens in the illustrated fullscreen office. Press O to switch to Vivian’s popup and O again to return.",
+            "The separate waterfront command follows one Codex chat. Use --session to choose which chat Vivian follows.",
         ]),
         "0.15.0" => Some(&[
             // Internal-only so far (the FurnitureDef ground-anchoring refactor).

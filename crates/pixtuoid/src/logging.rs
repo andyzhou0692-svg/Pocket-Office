@@ -20,6 +20,7 @@ fn destination(cmd: &Cmd, level: LogLevel) -> Destination {
         // The opt-in hook must not log, even when verbosity is requested.
         Cmd::Popup {
             action: PopupAction::CodexEvent,
+            ..
         } => Destination::Silent,
         // The shared watcher can warn about other sessions. An inherited log env
         // or the floating alias must not expose their filenames in a one-chat view.

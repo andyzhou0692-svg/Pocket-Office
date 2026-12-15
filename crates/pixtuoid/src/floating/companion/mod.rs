@@ -7,7 +7,7 @@ mod popup;
 mod scene;
 use anyhow::Result;
 use image::RgbImage;
-pub(super) use popup::{create, Host};
+pub(super) use popup::{create, snapshot, Host};
 
 pub(crate) fn configure_observer(on: bool) -> Result<()> {
     #[cfg(unix)]

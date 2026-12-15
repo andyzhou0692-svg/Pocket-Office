@@ -153,6 +153,29 @@ fn argv_source_flag_stamps_source_without_env() {
 }
 
 #[test]
+fn existing_pocket_office_registration_delivers_codex_under_the_same_wire_key() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let path = dir.path().join("observer.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut child = Command::new(BIN)
+        .env_clear()
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("POCKET_OFFICE_SOCKET", &path)
+        .env("POCKET_OFFICE_SOURCE", "codex")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(
+        br#"{"hook_event_name":"Stop","session_id":"demo","_pixtuoid_source":"wrong","_pocket_office_source":"wrong"}"#,
+    ).unwrap();
+    assert!(child.wait().unwrap().success());
+    let delivered = recv_delivered_json(&listener);
+    assert_eq!(delivered["_pixtuoid_source"], "codex");
+    assert!(delivered.get("_pocket_office_source").is_none());
+}
+
+#[test]
 fn codewhale_event_mode_builds_envelope_from_env_and_ignores_stdin() {
     // CodeWhale env-mode (`--event <name>`): the shim synthesizes the envelope
     // from DEEPSEEK_* env vars and MUST NOT read stdin. For env-only events

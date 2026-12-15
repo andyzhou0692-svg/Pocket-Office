@@ -98,8 +98,11 @@ pub enum Cmd {
         #[arg(long)]
         status: bool,
     },
-    /// Manage Vivian's approval notifications. To open her popup, press O in the illustrated office.
+    /// Save Vivian's portrait or manage approval notifications. To open her popup, press O in the illustrated office.
     Popup {
+        // The Mac helper accepted a redundant --popup on snapshots in either position.
+        #[arg(long = "popup", hide = true, global = true)]
+        companion_mode: bool,
         #[command(subcommand)]
         action: PopupAction,
     },
@@ -175,6 +178,12 @@ pub enum Cmd {
 
 #[derive(Debug, Subcommand)]
 pub enum PopupAction {
+    /// Save the companion as a PNG without opening a window or reading session data.
+    #[command(long_flag = "snapshot")]
+    Snapshot {
+        #[arg(value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+        file: PathBuf,
+    },
     // Existing Codex observer registrations pass this exact flag.
     #[command(hide = true, long_flag = "codex-event")]
     CodexEvent,

@@ -75,7 +75,9 @@ fn handler_is_managed(h: &toml::Value) -> bool {
     // the SAME first release (v0.5.0), so no released version ever wrote a
     // sentinel-less entry — a basename fallback would only ever match entries a
     // USER hand-wrote pointing at the shim, which uninstall must not touch.
-    h.get(SENTINEL_KEY).and_then(|v| v.as_bool()) == Some(true)
+    [SENTINEL_KEY, "_pocket-office"]
+        .into_iter()
+        .any(|key| h.get(key).and_then(|v| v.as_bool()) == Some(true))
 }
 
 fn prune_managed_handlers(group: &mut toml::Value) {
@@ -221,6 +223,26 @@ mod tests {
 
     fn parse(s: &str) -> toml::Value {
         toml::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn branded_observer_is_recognized_without_adopting_unmarked_commands() {
+        let command = "POCKET_OFFICE_SOURCE=codex '/opt/bin/pocket-office-hook'";
+        let existing = merge_install("", command)
+            .unwrap()
+            .content
+            .replace(SENTINEL_KEY, "_pocket-office");
+        assert!(verify_schema(&existing).issues.is_empty());
+        let installed = merge_install(&existing, command).unwrap().content;
+        for event in CODEX_EVENTS {
+            assert_eq!(
+                parse(&installed)["hooks"][event].as_array().unwrap().len(),
+                1
+            );
+        }
+        let unmanaged = existing.replace("_pocket-office = true", "_pocket-office = false");
+        assert!(!merge_uninstall(&unmanaged).unwrap().changed);
+        assert!(merge_uninstall(&existing).unwrap().changed);
     }
 
     #[test]

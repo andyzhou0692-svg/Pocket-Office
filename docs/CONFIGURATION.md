@@ -1,7 +1,10 @@
 # Configuration
 
-Pocket Office stores its settings in `~/.config/pixtuoid/config.toml` (respecting
-`$XDG_CONFIG_HOME`). The file is created on first launch. **Every user setting is
+Pocket Office looks for `~/.config/pocket-office/config.toml` first (or
+`$XDG_CONFIG_HOME/pocket-office/config.toml`). If only the older
+`pixtuoid/config.toml` exists under the same config directory, the app keeps
+using that file in place. If both exist, the Pocket Office file wins; the app
+does not merge them or overwrite the other file. **Every user setting is
 optional** — omit a key to use its default. CLI flags override the file
 where documented. The default desktop view is the illustrated 200West office.
 
@@ -160,6 +163,11 @@ changes without opening a window; Ctrl-C stops it. The window closes normally
 and never changes your regular floating window's size or position.
 
 ## Custom sprite packs
+
+The sprite loader also looks for `sprites/pack.toml` in your Pocket Office
+config directory. If that manifest is absent it checks the old
+`pixtuoid/sprites/` directory. This automatic lookup does not switch the
+desktop out of illustrated mode; an explicit or saved `pack-dir` does.
 
 Create your own character sprites:
 

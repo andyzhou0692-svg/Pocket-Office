@@ -462,9 +462,7 @@ test('reduced motion: an install copy writes the clipboard but hires nobody', as
     'git clone https://github.com/andyzhou0692-svg/Pocket-Office.git\n' +
       'cd Pocket-Office\n' +
       'cargo build --locked --release -p pixtuoid -p pixtuoid-hook\n' +
-      'mkdir -p "$HOME/.local/bin"\n' +
-      'install -m 755 target/release/pixtuoid "$HOME/.local/bin/pocket-office"\n' +
-      'install -m 755 target/release/pixtuoid-hook "$HOME/.local/bin/pixtuoid-hook"'
+      'sh crates/pixtuoid/scripts/install-built.sh target/release "$HOME/.local/bin"'
   );
   await page.waitForTimeout(500); // settle window: no late/async hire lands
   expect(await page.evaluate(() => (window as unknown as { __hired: string[] }).__hired)).toEqual(

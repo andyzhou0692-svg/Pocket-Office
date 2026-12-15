@@ -85,6 +85,12 @@ pub fn forward_companion_event() {
     companion::forward_event();
 }
 
+pub fn save_companion_snapshot(file: &Path) -> Result<()> {
+    companion::snapshot()
+        .save_with_format(file, image::ImageFormat::Png)
+        .with_context(|| format!("saving companion snapshot to {}", file.display()))
+}
+
 enum View {
     Office {
         pack: Box<pixtuoid_core::sprite::format::Pack>,

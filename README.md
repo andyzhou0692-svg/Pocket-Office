@@ -35,11 +35,11 @@ Build the current release from source:
 git clone https://github.com/andyzhou0692-svg/Pocket-Office.git
 cd Pocket-Office
 cargo build --locked --release -p pixtuoid -p pixtuoid-hook
-mkdir -p "$HOME/.local/bin"
-install -m 755 target/release/pixtuoid "$HOME/.local/bin/pocket-office"
-install -m 755 target/release/pixtuoid-hook "$HOME/.local/bin/pixtuoid-hook"
+sh crates/pixtuoid/scripts/install-built.sh target/release "$HOME/.local/bin"
 ```
 <!-- install:end -->
+
+If you’re upgrading, quit the old office before relaunching. The installer places the same hook helper under both names (`pocket-office-hook` and `pixtuoid-hook`) so existing connections can keep calling it. It doesn’t edit your settings or register hooks.
 
 Launch it:
 
@@ -76,13 +76,13 @@ In the terminal office, press **Shift+S** to open the same monitor, then **Tab**
 | 🛗 | **Multi-floor office** | PageUp/PageDown/↑↓/jk to navigate floors with slide transition |
 | 🪟 | **Floating desktop window** | `pocket-office` opens the illustrated office; ride the elevator from trading to Vivian’s executive room with ↑/↓ |
 | 🎛️ | **Vibing** | 200West stays on screen while a sun and moon arc the Hudson skyline and weather rolls past the windows (rain, storm, snow, fog, overcast, windy, smog) |
-| 🐾 | **Office pets** | A cat or dog (one per floor) roams desks, pantry, sofas; sleeps near idle agents. Click to pet — pixel-art hearts float up |
+| 🐾 | **Office pets** | A corgi explores the illustrated office and sometimes stops for a passing coworker to pet it. Vivian shares her floor with a gray cat. In the terminal office, click a pet for pixel-art hearts |
 | 🗂️ | **Agent tree dashboard** | Tab opens a foldable tree of every floor's agents — badged by CLI, with activity tints and tool-call counts |
 | 🧭 | **Office spaces** | Cubicles, a meeting lounge, and a pantry — the office is laid out in distinct furnished zones, not just a grid of identical desks |
 | <img src="docs/images/pix-icons/walk.png" alt=""> | **Animated characters** | Typing, waiting (`?`), sleeping (z's), walking with A\*-routed pathfinding |
 | <img src="docs/images/pix-icons/palette.png" alt=""> | **Team palette** | Shirt + pants colored by working directory (same repo → same color, a glanceable org-chart); hair/skin per agent. 16 curated outfits |
 | <img src="docs/images/pix-icons/glow.png" alt=""> | **Per-tool monitor glow** | Edit = blue, Bash = orange, Read = cyan — scannable at a glance |
-| <img src="docs/images/pix-icons/magnify.png" alt=""> | **Hover tooltips** | Hover an agent for session duration, tool-call count and active-time %; hover any furniture — desks, sofas, plants, vending machine, printer — for its name |
+| <img src="docs/images/pix-icons/magnify.png" alt=""> | **Hover tooltips** | In the terminal office, hover over a coworker for session duration, tool calls and active time, or over furniture for its name |
 | <img src="docs/images/pix-icons/shield.png" alt=""> | **Hook-safe** | The shim always exits 0 — a stuck visualizer can never block your agent |
 <!-- features:end -->
 
@@ -105,7 +105,7 @@ _\* experimental — limited testing, unsigned binaries._
 
 ## Configuration
 
-Configuration currently lives at `~/.config/pixtuoid/config.toml`. This inherited path remains stable so existing users and hook integrations do not break. Every key is optional. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for desk capacity, persistent visual names, pets, custom sprite packs and furniture positions. The stock desktop shows the illustrated 200West rooms. `pocket-office run --theme waterfront` selects a palette for one terminal run; it does not select the desktop artwork.
+Pocket Office uses `~/.config/pocket-office/config.toml` on a fresh install. If your only settings file is in the older `~/.config/pixtuoid/` folder, the app keeps using it. See [configuration](docs/CONFIGURATION.md) to set desk capacity, names, pets or a custom sprite pack. The default desktop shows the illustrated 200West rooms; `pocket-office run --theme waterfront` changes only the terminal palette for that run.
 
 ## How it works
 

@@ -200,22 +200,23 @@ pub fn resolve_pack_dir(config: &AppConfig, cli_pack_dir: Option<PathBuf>) -> Op
 }
 
 pub fn config_path() -> PathBuf {
-    // Empty XDG_CONFIG_HOME = unset (see io::nonempty_env). Without the
-    // filter, `PathBuf::from("")` yields the CWD-relative
-    // `pixtuoid/config.toml` — the real ~/.config copy is silently bypassed
-    // every boot and a theme save scatters orphan configs into whatever cwd
-    // pixtuoid was launched from.
-    let xdg = crate::install::io::nonempty_env("XDG_CONFIG_HOME");
-    if let Some(base) = xdg {
-        return PathBuf::from(base).join("pixtuoid").join("config.toml");
+    let base = crate::install::io::nonempty_env("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(pixtuoid_core::platform::user_home_opt().unwrap_or_default())
+                .join(".config")
+        });
+    // Only absence permits fallback: malformed, unreadable, or dangling
+    // canonical settings must never silently redirect edits to the old file.
+    let present = |path: &Path| !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let preferred = base.join("pocket-office").join("config.toml");
+    if !present(&preferred) {
+        let legacy = base.join("pixtuoid").join("config.toml");
+        if present(&legacy) {
+            return legacy;
+        }
     }
-    if let Some(home) = pixtuoid_core::platform::user_home_opt() {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("pixtuoid")
-            .join("config.toml");
-    }
-    PathBuf::from(".config/pixtuoid/config.toml")
+    preferred
 }
 
 /// Load the config, never crashing: unreadable/malformed files fall back to
@@ -653,7 +654,7 @@ mod tests {
         std::env::set_var("HOME", "/home/u");
         assert_eq!(
             config_path(),
-            PathBuf::from("/xdg/base/pixtuoid/config.toml")
+            PathBuf::from("/xdg/base/pocket-office/config.toml")
         );
 
         // Set-but-empty (and whitespace-only) XDG is UNSET per the basedir
@@ -662,24 +663,47 @@ mod tests {
         std::env::set_var("XDG_CONFIG_HOME", "");
         assert_eq!(
             config_path(),
-            PathBuf::from("/home/u/.config/pixtuoid/config.toml")
+            PathBuf::from("/home/u/.config/pocket-office/config.toml")
         );
         std::env::set_var("XDG_CONFIG_HOME", "   ");
         assert_eq!(
             config_path(),
-            PathBuf::from("/home/u/.config/pixtuoid/config.toml")
+            PathBuf::from("/home/u/.config/pocket-office/config.toml")
         );
 
         // No XDG → fall back to $HOME/.config.
         std::env::remove_var("XDG_CONFIG_HOME");
         assert_eq!(
             config_path(),
-            PathBuf::from("/home/u/.config/pixtuoid/config.toml")
+            PathBuf::from("/home/u/.config/pocket-office/config.toml")
         );
 
         // Neither → relative fallback.
         std::env::remove_var("HOME");
-        assert_eq!(config_path(), PathBuf::from(".config/pixtuoid/config.toml"));
+        assert_eq!(
+            config_path(),
+            PathBuf::from(".config/pocket-office/config.toml")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let preferred = dir.path().join("pocket-office").join("config.toml");
+        let legacy = dir.path().join("pixtuoid").join("config.toml");
+        std::env::set_var("XDG_CONFIG_HOME", dir.path());
+        assert_eq!(config_path(), preferred);
+        std::fs::create_dir(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "max-desks = 4\n").unwrap();
+        assert_eq!(config_path(), legacy);
+        assert_eq!(load(&config_path(), &mut Vec::new()).max_desks, Some(4));
+        std::fs::create_dir(preferred.parent().unwrap()).unwrap();
+        std::fs::write(&preferred, "max-desks = 2\n").unwrap();
+        assert_eq!(load(&config_path(), &mut Vec::new()).max_desks, Some(2));
+        std::fs::write(&preferred, "bad = [").unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(load(&config_path(), &mut warnings).max_desks, None);
+        assert!(!warnings.is_empty());
+        assert!(save_version(&config_path(), "new").is_err());
+        assert_eq!(std::fs::read_to_string(&preferred).unwrap(), "bad = [");
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "max-desks = 4\n");
 
         // Restore.
         match saved_xdg {

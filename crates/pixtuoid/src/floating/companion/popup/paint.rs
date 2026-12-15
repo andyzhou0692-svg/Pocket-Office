@@ -183,6 +183,21 @@ fn pose(m: &Model, s: &Status) -> CompanionPose {
 }
 
 pub(super) fn render(w: u32, h: u32, m: &Model, s: &Status, now: Duration) -> RgbImage {
+    frame(w, h, m, s, now, true)
+}
+
+pub(in crate::floating) fn snapshot() -> RgbImage {
+    frame(
+        SIZE.0,
+        SIZE.1,
+        &Model::new(String::new()),
+        &Status::Unavailable,
+        Duration::ZERO,
+        false,
+    )
+}
+
+fn frame(w: u32, h: u32, m: &Model, s: &Status, now: Duration, interactive: bool) -> RgbImage {
     let mut c = Canvas {
         im: RgbImage::from_pixel(w, h, rgb(BG)),
         v: Viewport::new(w, h),
@@ -194,7 +209,9 @@ pub(super) fn render(w: u32, h: u32, m: &Model, s: &Status, now: Duration) -> Rg
     c.rect(Rect::new(0, 33, SIZE.0 as i32, 1), BORDER);
     c.rect(Rect::new(14, 10, 4, 15), GOLD);
     c.text(25, 6, "Pocket Office", 19., TEXT);
-    if m.edit.is_none() {
+    if !interactive {
+        c.text(314, 11, "COMPANION", 12., MUTED);
+    } else if m.edit.is_none() {
         c.button(OFFICE, "[O] Full office", false);
     }
     if m.details {

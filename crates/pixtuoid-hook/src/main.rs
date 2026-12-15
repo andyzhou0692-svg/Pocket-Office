@@ -99,12 +99,16 @@ fn main() -> Result<()> {
     if let Value::Object(map) = &mut payload {
         // Source precedence: the `--source <name>` argv flag (the Windows install
         // form — cmd.exe /C can't express a POSIX `VAR=value cmd` env-prefix) wins,
-        // then the `PIXTUOID_SOURCE` env var (the Unix install form). Either way the
+        // then the Unix install's env prefix (either installed spelling). Either way the
         // daemon only ever sees the resulting `_pixtuoid_source` stamp. NB:
         // `--event` (env-mode) is orthogonal to source — CodeWhale's Unix install
         // resolves source via the env-prefix arm, its Windows install via `--source`;
         // `--event` never implies a source.
-        let source = source_from_argv(&args).or_else(|| std::env::var("PIXTUOID_SOURCE").ok());
+        let source = source_from_argv(&args).or_else(|| {
+            ["PIXTUOID_SOURCE", "POCKET_OFFICE_SOURCE"]
+                .into_iter()
+                .find_map(|key| std::env::var(key).ok().filter(|p| !p.trim().is_empty()))
+        });
         enrich_payload(map, source, now_ms(), parent_pid());
     }
 
@@ -284,6 +288,8 @@ fn enrich_payload(
     ppid: Option<u32>,
 ) {
     map.remove("_pixtuoid_source");
+    // Native Mac shims used this spelling. Neither spelling is trusted on stdin.
+    map.remove("_pocket_office_source");
     map.insert("_shim_ts_ms".into(), Value::from(ts_ms));
     if let Some(src) = source {
         if !src.is_empty() {

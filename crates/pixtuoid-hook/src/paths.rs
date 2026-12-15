@@ -8,13 +8,12 @@
 //! `#[path]` there, don't drop the parity pin.
 
 pub(crate) fn default_socket_path() -> String {
-    if let Ok(p) = std::env::var("PIXTUOID_SOCKET") {
-        // Set-but-empty/whitespace = unset (the #172 RUST_LOG policy):
-        // honored verbatim, "" would make the daemon's bind fail fatally and
-        // the shim silently drop every event.
-        if !p.trim().is_empty() {
-            return p;
-        }
+    // Existing explicit public endpoints still win over the native Mac spelling.
+    if let Some(p) = ["PIXTUOID_SOCKET", "POCKET_OFFICE_SOCKET"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|p| !p.trim().is_empty()))
+    {
+        return p;
     }
     #[cfg(unix)]
     {

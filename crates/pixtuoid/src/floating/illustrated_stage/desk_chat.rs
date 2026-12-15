@@ -119,12 +119,7 @@ impl DeskChat {
             });
         let total = pairs.clone().count();
         let [left, right] = pairs.nth(self.sequence.checked_rem(total)?)?;
-        let is_jess = |a: &Actor| {
-            a.label
-                .split_whitespace()
-                .next()
-                .is_some_and(|s| s.eq_ignore_ascii_case("Jess"))
-        };
+        let is_jess = |a: &Actor| a.look == super::Look::Named("Jess");
         let (pair, pool) = if is_jess(left) {
             ([left.id, right.id], JESS)
         } else if is_jess(right) {
@@ -156,6 +151,19 @@ mod tests {
             action: Action::Sleep,
             resident: true,
             speech: None,
+        }
+    }
+
+    #[test]
+    fn jess_dialogue_belongs_to_the_named_cast_member() {
+        let chat = DeskChat::default();
+        for guest in ["Jess Jones", "Jess (Head of Strategy)"] {
+            let mut cast = [desk(0, guest), desk(1, "Amy")];
+            cast[0].look = super::super::Look::Guest(0);
+            let exchange = chat
+                .choose(&cast, Room::Trading, SystemTime::UNIX_EPOCH)
+                .unwrap();
+            assert_eq!(exchange.lines, EXCHANGES[0]);
         }
     }
 

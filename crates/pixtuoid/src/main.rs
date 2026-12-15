@@ -122,7 +122,8 @@ fn main() -> Result<()> {
             codex_sessions_root,
             status,
         } => floating::run_waterfront(session, codex_sessions_root, status),
-        Cmd::Popup { action } => match action {
+        Cmd::Popup { action, .. } => match action {
+            PopupAction::Snapshot { file } => floating::save_companion_snapshot(&file),
             PopupAction::ConnectCodex => floating::configure_companion_observer(true),
             PopupAction::DisconnectCodex => floating::configure_companion_observer(false),
             PopupAction::CodexEvent => {
