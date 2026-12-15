@@ -29,6 +29,19 @@ use pixtuoid_core::state::{SceneState, MAX_FLOORS};
 use pixtuoid_core::{AgentEvent, Transport};
 use tokio::sync::{mpsc, watch};
 use winit::event_loop::EventLoop;
+#[cfg(target_os = "macos")]
+use winit::platform::macos::ActivationPolicy;
+
+#[cfg(target_os = "macos")]
+fn mac_launch_policy(custom: bool, popup: bool) -> (ActivationPolicy, bool) {
+    // The cold popup can become the regular office in the SAME process. Keep that
+    // process switchable, but only bring it to the front on a direct office launch.
+    if custom {
+        (ActivationPolicy::Accessory, false)
+    } else {
+        (ActivationPolicy::Regular, !popup)
+    }
+}
 
 use crate::config;
 use crate::runtime::driver::{build_source_set, codex_source, reducer_task};
@@ -247,9 +260,11 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
     let mut builder = EventLoop::<FloatingEvent>::with_user_event();
     #[cfg(target_os = "macos")]
     {
-        // Accessory: no Dock icon, doesn't steal focus — an ambient companion.
-        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-        builder.with_activation_policy(ActivationPolicy::Accessory);
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        let (policy, activate) = mac_launch_policy(custom, popup);
+        builder
+            .with_activation_policy(policy)
+            .with_activate_ignoring_other_apps(activate);
     }
     let event_loop = builder
         .build()
@@ -289,6 +304,24 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
 mod tests {
     use super::{require_preview_socket, unseen_deaths};
     use pixtuoid_core::source::manager::SourceDeath;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_desktop_is_switchable_even_when_launched_through_the_quiet_popup() {
+        use super::{mac_launch_policy, ActivationPolicy};
+        assert_eq!(
+            mac_launch_policy(false, false),
+            (ActivationPolicy::Regular, true)
+        );
+        assert_eq!(
+            mac_launch_policy(false, true),
+            (ActivationPolicy::Regular, false)
+        );
+        assert_eq!(
+            mac_launch_policy(true, false),
+            (ActivationPolicy::Accessory, false)
+        );
+    }
 
     #[test]
     fn preview_never_implicitly_claims_the_regular_endpoint() {

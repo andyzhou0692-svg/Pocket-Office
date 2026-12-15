@@ -22,7 +22,11 @@ gallery), registered desk and walking cels, and a
 floor switcher at native resolution. `floating/illustrated_stage.rs` projects the
 ordinary reducer, cast and floor simulation; `illustrated.rs` draws the frame.
 The fixed native canvas is fitted to the window; resize never changes seats.
-The regular office starts fullscreen after establishing its restore rectangle.
+The regular office starts fullscreen. On macOS it is a regular application
+(including when reached from the popup), so it can be selected with ⌘Tab.
+Supply the initial fullscreen state at window creation on macOS: winit retries
+that request if a Space transition interrupts startup. Keep the saved windowed
+rectangle separately for when the user leaves fullscreen.
 Its compact companion (`popup` or **O**) shares the event loop and source runtime;
 switching does not restart tracking, clear the pin, or reset the timer.
 The vertical elevator moves between floors, and horizontal paging is limited
@@ -343,7 +347,8 @@ src/
 │                       the live monitors (off-every-screen → OS-default placement, not unrecoverable off-screen);
 │                       left-press drag / corner resize; persists [floating] geometry on close;
 │                       only custom packs sync floor_caps on resize (see sharp edge below).
-│                       macOS Accessory + shadow, #[cfg(windows)] skip-taskbar; opacity = honest v1
+│                       macOS regular for the illustrated office, accessory for the custom overlay;
+│                       on Windows only the custom overlay skips the taskbar. Opacity = honest v1
 │                       no-op, winit has none + softbuffer is opaque → wgpu/native deferred),
 │                       geometry.rs (the pure window/monitor rect math extracted OUT of window.rs so it's
 │                       unit-testable: window_visible_on_monitors = the off-screen-recovery AABB overlap +

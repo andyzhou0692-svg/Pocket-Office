@@ -105,7 +105,8 @@ reason. No partial override set is rendered.
 ## Themes
 
 `pocket-office` and `pocket-office floating` open the same illustrated,
-multi-session 200West office. The regular illustrated office starts fullscreen;
+multi-session 200West office. The regular illustrated office starts fullscreen
+without a keypress and appears in the macOS app switcher (**⌘Tab**);
 **F** or **F11** toggles fullscreen in the room, and **Esc** leaves fullscreen.
 Fullscreen does not overwrite your saved windowed size. Resizing the window scales the room without
 adding or removing desks. Use **↑/↓** or the on-screen elevator to change floors,

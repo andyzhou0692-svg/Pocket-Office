@@ -96,9 +96,21 @@ fn startup_fullscreen(illustrated: bool) -> Option<Fullscreen> {
     illustrated.then_some(Fullscreen::Borderless(None))
 }
 
+#[cfg(target_os = "macos")]
+fn initial_mac_window(
+    attrs: winit::window::WindowAttributes,
+    mode: Option<Fullscreen>,
+) -> winit::window::WindowAttributes {
+    // winit/AppKit retries a failed Space transition (e.g. when launched from a
+    // fullscreen Terminal) ONLY for fullscreen requested on the initial attributes.
+    attrs.with_fullscreen(mode)
+}
+
 struct OfficePresentation {
     windowed: FloatingConfig,
     fullscreen: Option<Fullscreen>,
+    #[cfg(target_os = "macos")]
+    restore_on_first_exit: bool,
 }
 
 impl OfficePresentation {
@@ -106,6 +118,8 @@ impl OfficePresentation {
         Self {
             windowed,
             fullscreen: startup_fullscreen(illustrated),
+            #[cfg(target_os = "macos")]
+            restore_on_first_exit: false,
         }
     }
 
@@ -117,6 +131,12 @@ impl OfficePresentation {
         position: Option<PhysicalPosition<i32>>,
     ) -> bool {
         self.fullscreen = fullscreen;
+        #[cfg(target_os = "macos")]
+        if self.restore_on_first_exit {
+            // Native fullscreen at creation uses the screen frame as AppKit's
+            // fallback windowed rectangle. Don't persist it during the transition.
+            return false;
+        }
         let Some((width, height)) = windowed_size(size, scale, self.fullscreen.is_some()) else {
             return false;
         };
@@ -312,6 +332,27 @@ impl FloatingApp {
                 w.outer_position().ok(),
             )
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn restore_initial_windowed_rect(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.office.restore_on_first_exit {
+            return;
+        }
+        let Some(w) = &self.window else { return };
+        // set_fullscreen(None) changes winit's flag before the animation ends.
+        // The titled frame is available only when AppKit returns to a desktop.
+        if w.fullscreen().is_some() || w.outer_size().height <= w.inner_size().height {
+            return;
+        }
+        self.office.restore_on_first_exit = false;
+        let rect = self.office.windowed;
+        let _ = w.request_inner_size(LogicalSize::new(rect.width, rect.height));
+        if let (Some(x), Some(y)) = (rect.x, rect.y) {
+            if position_on_a_monitor(event_loop, x, y, rect.width, rect.height) {
+                w.set_outer_position(PhysicalPosition::new(x, y));
+            }
+        }
     }
 
     fn navigate(&mut self, nav: Nav) {
@@ -593,10 +634,19 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 attrs = attrs.with_position(PhysicalPosition::new(x, y));
             }
         }
+        let mode = self.office.fullscreen.clone().map(|mode| match mode {
+            Fullscreen::Borderless(Some(ref prior))
+                if !event_loop.available_monitors().any(|m| m == *prior) =>
+            {
+                Fullscreen::Borderless(None)
+            }
+            other => other,
+        });
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::WindowAttributesExtMacOS;
-            attrs = attrs
+            self.office.restore_on_first_exit = mode.is_some();
+            attrs = initial_mac_window(attrs, mode)
                 .with_has_shadow(true)
                 .with_titlebar_hidden(self.illustrated.is_none());
         }
@@ -614,18 +664,8 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 return;
             }
         };
-        // Creating fullscreen via WindowAttributes makes macOS use the screen's
-        // frame as the *windowed* restore rectangle. Enter after creating the
-        // saved rectangle, before the first paint, so Escape restores it.
-        if let Some(mode) = self.office.fullscreen.clone() {
-            let mode = match mode {
-                Fullscreen::Borderless(Some(ref prior))
-                    if !event_loop.available_monitors().any(|m| m == *prior) =>
-                {
-                    Fullscreen::Borderless(None)
-                }
-                other => other,
-            };
+        #[cfg(not(target_os = "macos"))]
+        if let Some(mode) = mode {
             window.set_fullscreen(Some(mode));
         }
         let context = match softbuffer::Context::new(window.clone()) {
@@ -779,6 +819,8 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
             }
             popup.poll_hidden_relay(Instant::now());
         }
+        #[cfg(target_os = "macos")]
+        self.restore_initial_windowed_rect(event_loop);
         // Real and render-only agents animate continuously (walk/breathe — time-driven), so
         // tick ~30fps WHILE either can be drawn. When the office is EMPTY because it has no
         // real agents and no free desk for a visual coworker, we don't go fully idle: the
@@ -845,6 +887,38 @@ mod elevator_tests {
             Some(Fullscreen::Borderless(None))
         ));
         assert_eq!(startup_fullscreen(false), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_fullscreen_is_requested_at_creation_to_retry_interrupted_space_transitions() {
+        for illustrated in [true, false] {
+            let mode = startup_fullscreen(illustrated);
+            let attrs = initial_mac_window(Window::default_attributes(), mode.clone());
+            assert_eq!(attrs.fullscreen, mode);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn first_fullscreen_exit_does_not_replace_the_saved_windowed_rect_with_the_screen() {
+        let saved = FloatingConfig {
+            width: 850,
+            height: 642,
+            x: Some(-16),
+            y: Some(60),
+            opacity: 1.0,
+        };
+        let mut office = OfficePresentation::new(saved, true);
+        office.restore_on_first_exit = true;
+        assert!(!office.remember(
+            None,
+            PhysicalSize::new(3200, 2000),
+            2.,
+            Some(PhysicalPosition::new(0, 0))
+        ));
+        assert_eq!(office.windowed, saved);
+        assert!(office.fullscreen.is_none());
     }
 
     #[test]
