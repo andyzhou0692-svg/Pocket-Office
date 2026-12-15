@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "pixtuoid",
     version,
-    about = "Terminal pixel-art office for AI coding agents"
+    about = "A live illustrated office for your AI coding agents"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -24,8 +24,11 @@ pub struct Cli {
 /// The source-input flags shared VERBATIM by `run` and `floating` (the two
 /// commands that wire sources → reducer → renderer). Flattened in via
 /// `#[command(flatten)]` so the four flags can't drift between the two commands.
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub struct SourceArgs {
+    /// 200West: regular office. Waterfront: terminal palette in run; single-chat Codex studio in floating.
+    #[arg(long, value_enum)]
+    pub theme: Option<PublicTheme>,
     /// Empty/whitespace is rejected: an explicit override deserves a loud
     /// answer, and bind("") would strand a relative `.lock` in the CWD.
     #[arg(long, value_parser = parse_nonempty_path, value_hint = clap::ValueHint::FilePath)]
@@ -40,9 +43,23 @@ pub struct SourceArgs {
     pub pack_dir: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PublicTheme {
+    #[value(name = "200West")]
+    TwoHundredWest,
+    Waterfront,
+}
+
+fn parse_thread_id(s: &str) -> Result<String, String> {
+    pixtuoid_core::source::codex::is_session_uuid(s)
+        .then(|| s.to_ascii_lowercase())
+        .ok_or_else(|| "expected a Codex thread UUID".to_owned())
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    /// Run the TUI (default if no subcommand given).
+    /// Open the terminal office.
+    #[command(visible_alias = "tui")]
     Run {
         #[command(flatten)]
         source: SourceArgs,
@@ -58,11 +75,36 @@ pub enum Cmd {
         #[arg(long, default_value_t = false)]
         headless: bool,
     },
-    /// Render the live office in a frameless, always-on-top desktop window
-    /// (no TUI). Shares the same source flags as `run`.
+    /// Open the illustrated multi-floor office (the default); --theme waterfront opens the single-chat studio.
     Floating {
         #[command(flatten)]
         source: SourceArgs,
+        /// Preview the original illustrated room with the regular office feed. Use a separate hook socket.
+        #[arg(long, requires = "socket", conflicts_with_all = ["theme", "pack_dir"])]
+        original_art_preview: bool,
+        /// Bind the preview's sole illustrated workstation to this real Codex root chat.
+        #[arg(long, requires = "original_art_preview", value_name = "THREAD_ID", value_parser = parse_thread_id)]
+        session: Option<String>,
+    },
+    /// Open Waterfront Studio, following a real Codex session without taking the office hook socket.
+    Waterfront {
+        /// Follow this exact root chat. Otherwise uses CODEX_THREAD_ID or an unambiguous open chat where supported.
+        #[arg(long, value_name = "THREAD_ID", value_parser = parse_thread_id)]
+        session: Option<String>,
+        /// Override the Codex sessions directory.
+        #[arg(long, value_hint = clap::ValueHint::DirPath)]
+        codex_sessions_root: Option<PathBuf>,
+        /// Print live state changes instead of opening a window. Ctrl-C to stop.
+        #[arg(long)]
+        status: bool,
+    },
+    /// Save Vivian's portrait or manage approval notifications. To open her popup, press O in the illustrated office.
+    Popup {
+        // The Mac helper accepted a redundant --popup on snapshots in either position.
+        #[arg(long = "popup", hide = true, global = true)]
+        companion_mode: bool,
+        #[command(subcommand)]
+        action: PopupAction,
     },
     /// Validate a custom sprite pack directory.
     ValidatePack {
@@ -135,6 +177,23 @@ pub enum Cmd {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum PopupAction {
+    /// Save the companion as a PNG without opening a window or reading session data.
+    #[command(long_flag = "snapshot")]
+    Snapshot {
+        #[arg(value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+        file: PathBuf,
+    },
+    // Existing Codex observer registrations pass this exact flag.
+    #[command(hide = true, long_flag = "codex-event")]
+    CodexEvent,
+    /// Opt in to the separate, read-only Codex approval observer.
+    ConnectCodex,
+    /// Remove only the popup's opt-in Codex observer.
+    DisconnectCodex,
+}
+
+#[derive(Debug, Subcommand)]
 pub enum SourcesAction {
     /// Make the connected set EXACTLY these ids (declarative — everything else
     /// disconnects). Backs the Raycast multi-select checkbox-form. `--json` is
@@ -177,17 +236,44 @@ impl LogLevel {
 impl Cli {
     pub fn cmd_or_default(self) -> (LogLevel, Cmd) {
         let level = self.log_level;
-        let cmd = self.cmd.unwrap_or(Cmd::Run {
+        let cmd = self.cmd.unwrap_or(Cmd::Floating {
             source: SourceArgs {
+                theme: None,
                 socket: None,
                 projects_root: None,
                 codex_sessions_root: None,
                 pack_dir: None,
             },
-            max_desks: None,
-            headless: false,
+            original_art_preview: false,
+            session: None,
         });
         (level, cmd)
+    }
+}
+
+#[cfg(test)]
+mod companion_command_tests {
+    use super::*;
+    #[test]
+    fn popup_requires_an_observer_action_and_never_cold_starts_the_window() {
+        let err = Cli::try_parse_from(["pocket-office", "popup"]).unwrap_err();
+        assert_ne!(err.exit_code(), 0);
+        let (_, default) = Cli::try_parse_from(["pocket-office"])
+            .unwrap()
+            .cmd_or_default();
+        assert!(matches!(default, Cmd::Floating { .. }));
+    }
+
+    #[test]
+    fn popup_observer_commands_and_installed_hook_still_parse() {
+        for action in ["connect-codex", "disconnect-codex", "--codex-event"] {
+            Cli::try_parse_from(["pocket-office", "popup", action]).unwrap();
+        }
+        let help = Cli::try_parse_from(["pocket-office", "popup", "--help"]).unwrap_err();
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        let help = help.to_string();
+        assert!(help.contains("connect-codex") && help.contains("disconnect-codex"));
+        assert!(!help.contains("--codex-event"));
     }
 }
 
@@ -202,6 +288,61 @@ fn parse_nonempty_path(s: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_art_preview_only_runs_with_an_explicit_floating_endpoint() {
+        let args = ["pocket-office", "floating", "--original-art-preview"];
+        let mut with_endpoint = args.to_vec();
+        with_endpoint.extend(["--socket", "preview.sock"]);
+        assert!(Cli::try_parse_from(&with_endpoint).is_ok());
+        assert!(Cli::try_parse_from(args).is_err());
+        assert!(Cli::try_parse_from(["pocket-office", "run", "--original-art-preview"]).is_err());
+        with_endpoint.extend(["--session", "01234567-89ab-cdef-0123-456789abcdef"]);
+        assert!(Cli::try_parse_from(&with_endpoint).is_ok());
+        with_endpoint.extend(["--theme", "waterfront"]);
+        assert!(Cli::try_parse_from(&with_endpoint).is_err());
+        assert!(Cli::try_parse_from([
+            "pocket-office",
+            "floating",
+            "--session",
+            "01234567-89ab-cdef-0123-456789abcdef"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn waterfront_is_an_explicit_live_choice() {
+        assert!(matches!(
+            Cli::try_parse_from(["pocket-office"])
+                .unwrap()
+                .cmd_or_default()
+                .1,
+            Cmd::Floating {
+                original_art_preview: false,
+                session: None,
+                ..
+            }
+        ));
+        for cmd in ["run", "floating"] {
+            assert!(Cli::try_parse_from(["pocket-office", cmd, "--theme", "waterfront"]).is_ok());
+            assert!(Cli::try_parse_from(["pocket-office", cmd, "--theme", "typo"]).is_err());
+        }
+        assert!(Cli::try_parse_from([
+            "pocket-office",
+            "waterfront",
+            "--session",
+            "01234567-89ab-cdef-0123-456789abcdef",
+            "--status"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from([
+            "pocket-office",
+            "waterfront",
+            "--session",
+            "../../another-chat"
+        ])
+        .is_err());
+    }
 
     #[test]
     fn empty_socket_is_a_hard_parse_error() {
@@ -266,13 +407,13 @@ mod tests {
     }
 
     #[test]
-    fn public_cli_rejects_theme_switching() {
+    fn dormant_themes_stay_unavailable() {
         assert!(Cli::try_parse_from(["pixtuoid", "--theme", "normal"]).is_err());
-        assert!(Cli::try_parse_from(["pixtuoid", "run", "--theme", "200West"]).is_err());
+        assert!(Cli::try_parse_from(["pixtuoid", "run", "--theme", "dracula"]).is_err());
     }
 
     #[test]
-    fn cmd_or_default_returns_run_when_no_subcommand() {
+    fn cmd_or_default_opens_the_full_graphical_office() {
         let cli = Cli {
             cmd: None,
             log_level: LogLevel::Info,
@@ -281,9 +422,9 @@ mod tests {
         assert_eq!(level, LogLevel::Info);
         assert!(matches!(
             cmd,
-            Cmd::Run {
-                headless: false,
-                max_desks: None,
+            Cmd::Floating {
+                original_art_preview: false,
+                session: None,
                 ..
             }
         ));
@@ -313,6 +454,7 @@ mod tests {
                     projects_root: Some(_),
                     ..
                 },
+                ..
             })
         ));
     }

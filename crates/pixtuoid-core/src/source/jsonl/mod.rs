@@ -261,6 +261,17 @@ impl JsonlWatcher {
     }
 
     pub async fn run(self, tx: TaggedSender) -> Result<()> {
+        self.run_with_root(tx, true).await
+    }
+
+    pub(crate) async fn run_with_root(self, tx: TaggedSender, create_root: bool) -> Result<()> {
+        if !create_root {
+            anyhow::ensure!(
+                self.root.is_dir(),
+                "Codex sessions directory not found: {}",
+                self.root.display()
+            );
+        }
         let cursors: Arc<Mutex<HashMap<PathBuf, u64>>> = Arc::new(Mutex::new(HashMap::new()));
         let seen_sessions: Arc<Mutex<HashMap<PathBuf, bool>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -331,7 +342,9 @@ impl JsonlWatcher {
                 }
             }
         };
-        let _ = tokio::fs::create_dir_all(&self.root).await;
+        if create_root {
+            let _ = tokio::fs::create_dir_all(&self.root).await;
+        }
         // Native (FSEvents/inotify/…) in production; a fast `PollWatcher` in tests
         // (see `force_polling_backend_for_tests`). Both impl `notify::Watcher` and
         // feed the SAME `notify_tx`, so the select! loop below is backend-agnostic.

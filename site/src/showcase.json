@@ -78,6 +78,12 @@
         "name": "Pantry",
         "blurb": "coffee runs start here",
         "src": "space_pantry.png"
+      },
+      {
+        "id": "waterfront",
+        "name": "Waterfront",
+        "blurb": "the optional terminal palette in midday harbor light",
+        "src": "theme_waterfront.png"
       }
     ],
     "caption": "take the office tour — every corner is alive",

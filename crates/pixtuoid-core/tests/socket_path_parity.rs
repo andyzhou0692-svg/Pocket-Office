@@ -26,6 +26,21 @@ fn both() -> (PathBuf, PathBuf) {
     )
 }
 
+// Run inside each platform's single environment-mutating integration test.
+fn assert_branded_override() {
+    let previous = std::env::var_os("POCKET_OFFICE_SOCKET");
+    let branded = "branded-endpoint";
+    std::env::set_var("POCKET_OFFICE_SOCKET", branded);
+    std::env::set_var("PIXTUOID_SOCKET", " ");
+    assert_eq!(both(), (branded.into(), branded.into()));
+    std::env::set_var("PIXTUOID_SOCKET", "legacy-endpoint");
+    assert_eq!(both(), ("legacy-endpoint".into(), "legacy-endpoint".into()));
+    match previous {
+        Some(v) => std::env::set_var("POCKET_OFFICE_SOCKET", v),
+        None => std::env::remove_var("POCKET_OFFICE_SOCKET"),
+    }
+}
+
 // All three branches in ONE test: env vars are process-global, and this is the
 // only test in this integration binary, so there is nothing to race (same
 // pattern as the per-crate branch tests).
@@ -34,6 +49,7 @@ fn both() -> (PathBuf, PathBuf) {
 fn shim_and_daemon_resolve_identical_socket_paths_in_all_three_branches() {
     let saved_socket = std::env::var_os("PIXTUOID_SOCKET");
     let saved_xdg = std::env::var_os("XDG_RUNTIME_DIR");
+    assert_branded_override();
 
     // Branch 1: PIXTUOID_SOCKET wins on both sides.
     std::env::set_var("PIXTUOID_SOCKET", "/explicit/parity.sock");
@@ -95,6 +111,7 @@ fn shim_and_daemon_resolve_identical_socket_paths_in_all_three_branches() {
 fn shim_and_daemon_resolve_identical_pipe_names_in_all_branches() {
     let saved_socket = std::env::var_os("PIXTUOID_SOCKET");
     let saved_user = std::env::var_os("USERNAME");
+    assert_branded_override();
 
     // Branch 1: PIXTUOID_SOCKET (a pipe name on Windows) wins on both sides.
     std::env::set_var("PIXTUOID_SOCKET", r"\\.\pipe\parity-explicit");

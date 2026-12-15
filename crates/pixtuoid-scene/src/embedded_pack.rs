@@ -6,8 +6,9 @@
 //!
 //! ## Custom pack layout
 //!
-//! Drop a directory at `${XDG_CONFIG_HOME:-~/.config}/pixtuoid/sprites/`
+//! Drop a directory at `${XDG_CONFIG_HOME:-~/.config}/pocket-office/sprites/`
 //! containing `pack.toml` + each `.sprite` file referenced from the TOML.
+//! The legacy `pixtuoid/sprites/` location works when no new manifest is present.
 //! See `crates/pixtuoid-scene/sprites/default/` for the canonical example.
 //!
 //! ## Sharp edge — palette RGB uniqueness
@@ -33,12 +34,10 @@ fn xdg_pack_dir() -> Option<PathBuf> {
         std::env::var_os("XDG_CONFIG_HOME"),
         pixtuoid_core::platform::user_home_opt().map(PathBuf::from),
     )?;
-    let dir = base.join("pixtuoid").join("sprites");
-    if dir.join("pack.toml").is_file() {
-        Some(dir)
-    } else {
-        None
-    }
+    ["pocket-office", "pixtuoid"]
+        .into_iter()
+        .map(|name| base.join(name).join("sprites"))
+        .find(|dir| dir.join("pack.toml").is_file())
 }
 
 /// Resolve the XDG config base: the env value when set to a NON-EMPTY path, else
@@ -396,6 +395,10 @@ mod tests {
         let good_sprites = good.path().join("pixtuoid").join("sprites");
         copy_skeleton_pack(&good_sprites);
         std::env::set_var("XDG_CONFIG_HOME", good.path());
+        assert_eq!(xdg_pack_dir().as_deref(), Some(good_sprites.as_path()));
+        let preferred = good.path().join("pocket-office").join("sprites");
+        copy_skeleton_pack(&preferred);
+        assert_eq!(xdg_pack_dir().as_deref(), Some(preferred.as_path()));
         let pack = load_sprite_pack(None).expect("xdg pack loads");
         assert!(
             pack.animation("seated").is_some(),

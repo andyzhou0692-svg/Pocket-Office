@@ -351,7 +351,7 @@ const countWord = COUNT_WORDS[channels.length] ?? String(channels.length);
           return mod.default().then(function (w) {
             vWasm = w;
             vOffice = new mod.Office(VIBING_SEED);
-            // The public Pocket Office is fixed to 200West. Apply the product
+            // The live web demo stays on 200West. Apply the default
             // theme before the first painted frame, then apply the active
             // weather chip so the office matches what the OSD reports. The `clear` chip is
             // is-active (matches vibing-poster.png, gen'd --weather clear) but a

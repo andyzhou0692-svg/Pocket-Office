@@ -461,9 +461,9 @@ test('reduced motion: an install copy writes the clipboard but hires nobody', as
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     'git clone https://github.com/andyzhou0692-svg/Pocket-Office.git\n' +
       'cd Pocket-Office\n' +
-      'cargo build --release -p pixtuoid\n' +
-      'mkdir -p "$HOME/.local/bin"\n' +
-      'install -m 755 target/release/pixtuoid "$HOME/.local/bin/pocket-office"'
+      'cargo build --locked --release -p pixtuoid -p pixtuoid-hook\n' +
+      'sh crates/pixtuoid/scripts/install-built.sh target/release "$HOME/.local/bin"\n' +
+      'export PATH="$HOME/.local/bin:$PATH"'
   );
   await page.waitForTimeout(500); // settle window: no late/async hire lands
   expect(await page.evaluate(() => (window as unknown as { __hired: string[] }).__hired)).toEqual(
@@ -1003,6 +1003,13 @@ test('showcase studio: deep-links tune, dial and chips swap hydrated stages, the
     'src',
     /space_pantry\.png/
   );
+  const waterfront = page.locator('[data-stage="spaces"] .osd__chip', { hasText: 'Waterfront' });
+  await waterfront.click();
+  await expect(waterfront).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-stage="spaces"] img.terminal__screen')).toHaveAttribute(
+    'src',
+    /theme_waterfront\.png/
+  );
   // Play policy: back on the default channel with #studio in view, the clip
   // plays inline (muted autoplay is gesture-free in chromium) — no controls.
   await page.locator('button.mon[data-ch="agents"]').click();
@@ -1067,8 +1074,7 @@ test('VIBING channel: live office paints, is pause-gated, chips drive it', async
   await expect(stormChip).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(vibingShot, { timeout: 5_000 }).not.toBe(beforeWeather);
 
-  // 200West is the only public office theme, so the live demo exposes no
-  // alternate-theme chips while weather remains interactive.
+  // The live web demo stays on 200West. The Waterfront still is in Spaces.
   await expect(page.locator('[data-stage="vibing"] .osd__chip[data-theme]')).toHaveCount(0);
   await expect(stormChip).toHaveClass(/is-active/);
 

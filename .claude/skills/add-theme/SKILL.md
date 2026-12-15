@@ -34,14 +34,14 @@ full field set, then:
 
 ## The two steps agents miss (both have teeth)
 
-- **`site/src/themes.json` row** (`id` = the kebab-case name) —
-  `theme_gallery_manifest_matches_all_themes` (`theme/mod.rs`) asserts the
-  manifest ids == `ALL_THEMES` names, so the theme **fails `just test`** until the
-  row exists. The site never runs the binary, so this bridge test is the only
-  guard that the switcher stays in sync.
-- **`just gen-media`** — `themes.json` drives the committed theme stills; a new
-  theme drifts them, so regenerate and commit them or the smoke `gen-check` reds
-  the PR (the same error the bridge test's message points at).
+- **`site/src/themes.json` row** — match the public CLI choice's case-sensitive
+  ID and update the public-theme bridge test in `theme/mod.rs`. Only the
+  public choices (`200West` and `waterfront`) belong in the gallery; dormant
+  entries in `ALL_THEMES` are not available from the CLI.
+- **Gallery still** — `scripts/media.json` defines the render job and
+  `site/src/showcase.json` references its output. Run
+  `just gen-media --only site --jobs <job-id>`, inspect the PNG, and verify
+  the checked-in image with `just gen-check`.
 
 (Full step list + field details: `add-theme.prompt.md` + the tui `AGENTS.md` theme
 notes — this skill headlines the two teeth steps agents miss.)

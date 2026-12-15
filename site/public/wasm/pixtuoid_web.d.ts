@@ -68,8 +68,8 @@ export class Office {
      */
     overlay_json(): string;
     /**
-     * Recolor the whole office to a theme by name (`"normal"|"cyberpunk"|
-     * "dracula"|"tokyo-night"|"catppuccin"|"gruvbox"`). Unknown name = no-op.
+     * Recolor the whole office by registered scene theme name (e.g. `"200West"`
+     * or `"waterfront"`). An unknown name leaves the current theme unchanged.
      * Flushes the recolor cache so agent sprites repaint on the next frame; the
      * env recolors on its own (painted fresh each frame from `self.theme`).
      */

@@ -4,6 +4,8 @@ pub mod codex;
 pub mod cursor;
 pub mod hermes;
 mod hook_cmd;
+#[cfg(unix)]
+pub(crate) use hook_cmd::unix::shell_single_quote;
 pub mod io;
 pub mod merge;
 pub mod openclaw;

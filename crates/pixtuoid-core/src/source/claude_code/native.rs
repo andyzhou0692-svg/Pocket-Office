@@ -40,13 +40,11 @@ impl ClaudeCodeSource {
     // parity bridge anchor, pinned by tests/socket_path_parity.rs). The driver
     // resolves it here and hands it to `HookRouter::bind`.
     pub fn default_socket_path() -> PathBuf {
-        if let Ok(p) = std::env::var("PIXTUOID_SOCKET") {
-            // Set-but-empty/whitespace = unset (the #172 RUST_LOG policy): an
-            // empty value falls through to the default below rather than being
-            // bound verbatim. Same shape as pixtuoid-hook's paths.rs.
-            if !p.trim().is_empty() {
-                return PathBuf::from(p);
-            }
+        if let Some(p) = ["PIXTUOID_SOCKET", "POCKET_OFFICE_SOCKET"]
+            .into_iter()
+            .find_map(|key| std::env::var(key).ok().filter(|p| !p.trim().is_empty()))
+        {
+            return PathBuf::from(p);
         }
         #[cfg(unix)]
         {

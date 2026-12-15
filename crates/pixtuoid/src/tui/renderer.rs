@@ -567,7 +567,7 @@ fn quadrant_paint(pixels: [pixtuoid_core::sprite::Rgb; 4]) -> TerminalCellPaint 
             colors.push((pixel, 1));
         }
     }
-    colors.sort_by(|a, b| b.1.cmp(&a.1));
+    colors.sort_by_key(|color| std::cmp::Reverse(color.1));
     let bg = colors[0].0;
     if colors.len() == 1 {
         return TerminalCellPaint {

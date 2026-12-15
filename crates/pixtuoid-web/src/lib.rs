@@ -282,8 +282,8 @@ impl Office {
         self.weather_override = name;
     }
 
-    /// Recolor the whole office to a theme by name (`"normal"|"cyberpunk"|
-    /// "dracula"|"tokyo-night"|"catppuccin"|"gruvbox"|"200West"|"succession"|"new-york"`). Unknown name = no-op.
+    /// Recolor the whole office by registered scene theme name (e.g. `"200West"`
+    /// or `"waterfront"`). An unknown name leaves the current theme unchanged.
     /// Flushes the recolor cache so agent sprites repaint on the next frame; the
     /// env recolors on its own (painted fresh each frame from `self.theme`).
     pub fn set_theme(&mut self, name: &str) {

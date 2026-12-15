@@ -28,11 +28,12 @@ Pocket Office is **local-only and telemetry-free by design**:
 
 The components that handle untrusted or privileged input, and how they're bounded:
 
-1. **The hook shim (`pixtuoid-hook`)** is invoked by your agent CLI and forwards a
+1. **The hook shim (`pixtuoid-hook`, also installed as `pocket-office-hook`)** is invoked by your agent CLI and forwards a
    single JSON line from stdin to the office over a **Unix domain socket** (a
    per-user runtime path — `$XDG_RUNTIME_DIR/pixtuoid.sock`, else a per-user
-   `0700` directory `/tmp/pixtuoid-<uid>/pixtuoid.sock`; `PIXTUOID_SOCKET`
-   overrides — the socket itself created `0600`, owner-only). The `/tmp` fallback
+   `0700` directory `/tmp/pixtuoid-<uid>/pixtuoid.sock`. An explicit
+   `PIXTUOID_SOCKET` or `POCKET_OFFICE_SOCKET` overrides the default, in that order;
+   the socket itself is created `0600`, owner-only). The `/tmp` fallback
    dir is created with a TOCTOU-safe `mkdir` + ownership/mode validation, and the
    shim verifies the connected peer's uid (`getpeereid`/`SO_PEERCRED`) before
    writing — so another user cannot squat the (formerly flat, predictable)

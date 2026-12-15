@@ -36,6 +36,12 @@ enum IdleDeparture {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdleOverflow {
+    WalkOut,
+    Paginate,
+}
+
 fn counts_toward_idle_cap(slot: &AgentSlot) -> bool {
     matches!(slot.state, ActivityState::Idle) && slot.exiting_at.is_none()
 }
@@ -104,6 +110,19 @@ impl VisualCoworkers {
     }
 
     pub(crate) fn render_scene(&mut self, scene: &SceneState, now: SystemTime) -> SceneState {
+        self.render_with_overflow(scene, now, IdleOverflow::WalkOut)
+    }
+
+    pub(crate) fn render_paged_scene(&mut self, scene: &SceneState, now: SystemTime) -> SceneState {
+        self.render_with_overflow(scene, now, IdleOverflow::Paginate)
+    }
+
+    fn render_with_overflow(
+        &mut self,
+        scene: &SceneState,
+        now: SystemTime,
+        overflow: IdleOverflow,
+    ) -> SceneState {
         let mut rendered = scene.clone();
         let vivian = scene
             .agents
@@ -217,7 +236,8 @@ impl VisualCoworkers {
         // visual Vivian anchored in the main office without mutating the real
         // scene. Swap desks with the ground-floor occupant to preserve unique
         // desk assignments in the render-only clone.
-        if let Some(vivian_slot) = vivian.filter(|slot| slot.floor_idx != 0) {
+        let classic_vivian = vivian.filter(|_| overflow == IdleOverflow::WalkOut);
+        if let Some(vivian_slot) = classic_vivian.filter(|slot| slot.floor_idx != 0) {
             if let Some(target_desk) = rendered.floor_range(0).next() {
                 let target_desk = pixtuoid_core::state::GlobalDeskIndex(target_desk);
                 let displaced = rendered
@@ -241,7 +261,7 @@ impl VisualCoworkers {
         // Avatar components rotate once per Pocket Office launch, not when an
         // older Codex session happened to begin. This changes only the visual
         // clone and keeps the selection stable for every frame of this run.
-        if let Some(vivian_slot) = vivian {
+        if let Some(vivian_slot) = classic_vivian {
             if let Some(slot) = rendered.agents.get_mut(&vivian_slot.agent_id) {
                 slot.created_at = self.started_at;
             }
@@ -376,6 +396,12 @@ impl VisualCoworkers {
                     effort: None,
                 },
             );
+        }
+
+        // A paged room has somewhere to put extra idle sessions. Only a real
+        // completed task, handled above, should make a live coworker walk out.
+        if overflow == IdleOverflow::Paginate {
+            return rendered;
         }
 
         let mut idle_ids: Vec<_> = rendered

@@ -18,13 +18,17 @@ const CODEX_EVENTS: &[&str] = &[
 ];
 
 pub fn default_config_path() -> Result<PathBuf> {
-    // Route through the SAME codex_home() the watcher uses, so the installed-hook
-    // config and the watched sessions root can't disagree (and honors CODEX_HOME).
-    // codex_home() always yields an absolute path (user_home falls back to the
-    // temp dir), so there's no unsafe `.`/CWD fallback like io::home_relative —
-    // infallible-Ok; the Result is the shared Target signature (the
-    // home-anchored targets genuinely err without a home dir).
-    Ok(pixtuoid_core::source::codex::codex_home().join("config.toml"))
+    // The read-only watcher can fall back on a broken override; a writer
+    // must not silently install or remove hooks in a different profile.
+    match std::env::var("CODEX_HOME") {
+        Ok(value) if !value.is_empty() => {
+            let dir = PathBuf::from(value);
+            anyhow::ensure!(dir.is_dir(), "CODEX_HOME is not an existing directory");
+            Ok(dir.join("config.toml"))
+        }
+        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("CODEX_HOME must be UTF-8"),
+        _ => crate::install::io::home_relative_checked(".codex/config.toml"),
+    }
 }
 
 /// The Codex hook `command`. Codex runs it under a shell — `/bin/sh -lc` on Unix,
@@ -75,7 +79,9 @@ fn handler_is_managed(h: &toml::Value) -> bool {
     // the SAME first release (v0.5.0), so no released version ever wrote a
     // sentinel-less entry — a basename fallback would only ever match entries a
     // USER hand-wrote pointing at the shim, which uninstall must not touch.
-    h.get(SENTINEL_KEY).and_then(|v| v.as_bool()) == Some(true)
+    [SENTINEL_KEY, "_pocket-office"]
+        .into_iter()
+        .any(|key| h.get(key).and_then(|v| v.as_bool()) == Some(true))
 }
 
 fn prune_managed_handlers(group: &mut toml::Value) {
@@ -221,6 +227,26 @@ mod tests {
 
     fn parse(s: &str) -> toml::Value {
         toml::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn branded_observer_is_recognized_without_adopting_unmarked_commands() {
+        let command = "POCKET_OFFICE_SOURCE=codex '/opt/bin/pocket-office-hook'";
+        let existing = merge_install("", command)
+            .unwrap()
+            .content
+            .replace(SENTINEL_KEY, "_pocket-office");
+        assert!(verify_schema(&existing).issues.is_empty());
+        let installed = merge_install(&existing, command).unwrap().content;
+        for event in CODEX_EVENTS {
+            assert_eq!(
+                parse(&installed)["hooks"][event].as_array().unwrap().len(),
+                1
+            );
+        }
+        let unmanaged = existing.replace("_pocket-office = true", "_pocket-office = false");
+        assert!(!merge_uninstall(&unmanaged).unwrap().changed);
+        assert!(merge_uninstall(&existing).unwrap().changed);
     }
 
     #[test]
@@ -500,8 +526,7 @@ command = "/hand/written/pixtuoid-hook"
     // dropping it. This is exactly the class the SubagentStop bug fell into
     // (registered but not decoded). The external drift-watch covers upstream
     // renames; this covers our own registered-vs-decoded drift.
-    // default_config_path routes through codex_home(), so CODEX_HOME (when it
-    // points at an existing dir) redirects BOTH the watcher and the installer.
+    // A valid CODEX_HOME redirects both the watcher and the installer.
     #[test]
     fn default_config_path_honors_codex_home_env() {
         // std::env is process-global; serialize against other env-mutating tests.
@@ -519,19 +544,22 @@ command = "/hand/written/pixtuoid-hook"
         );
 
         // Set to an EXISTING dir → <dir>/config.toml.
-        let custom = std::env::temp_dir().join("pixtuoid-codex-home-cfg-test");
+        let root = tempfile::tempdir().unwrap();
+        let custom = root.path().join("existing");
         std::fs::create_dir_all(&custom).unwrap();
         std::env::set_var("CODEX_HOME", &custom);
         assert_eq!(default_config_path().unwrap(), custom.join("config.toml"));
 
-        // Set to a NON-existent dir → fall back (matches upstream codex's gate).
-        let missing = std::env::temp_dir().join("pixtuoid-codex-home-cfg-missing");
-        let _ = std::fs::remove_dir_all(&missing);
-        std::env::set_var("CODEX_HOME", &missing);
-        assert!(
-            default_config_path().unwrap().ends_with(&fallback_suffix),
-            "non-existent CODEX_HOME must fall back to .codex/config.toml"
-        );
+        // Writes must never silently target another profile.
+        let non_dir = root.path().join("not-a-dir");
+        std::fs::write(&non_dir, "").unwrap();
+        for invalid in [root.path().join("missing"), non_dir, PathBuf::from("   ")] {
+            std::env::set_var("CODEX_HOME", invalid);
+            assert!(
+                default_config_path().is_err(),
+                "invalid explicit CODEX_HOME"
+            );
+        }
 
         // Empty → fallback.
         std::env::set_var("CODEX_HOME", "");
@@ -541,7 +569,6 @@ command = "/hand/written/pixtuoid-hook"
             Some(v) => std::env::set_var("CODEX_HOME", v),
             None => std::env::remove_var("CODEX_HOME"),
         }
-        let _ = std::fs::remove_dir_all(&custom);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import featuresData from '../../src/features.json' with { type: 'json' };
+import channels from '../../src/showcase.json' with { type: 'json' };
 
 // wb-3's runtime contracts: the merged 5F band (the dial is the ONE channel
 // switcher; the feature roster below the stage is quiet, non-interactive
@@ -35,7 +36,8 @@ test('dial accordion: clicking a channel reveals its features.json desc under th
 }) => {
   await page.addInitScript(() => sessionStorage.setItem('pix-booted', '1'));
   await page.goto('./');
-  const btn = page.locator('button.mon[data-ch="openclaw"]');
+  const channel = channels.find((ch) => !ch.default)!.id;
+  const btn = page.locator(`button.mon[data-ch="${channel}"]`);
   await expect(btn).toHaveAttribute('aria-expanded', 'false');
   await btn.click();
   await expect(btn).toHaveAttribute('aria-expanded', 'true');
@@ -44,7 +46,7 @@ test('dial accordion: clicking a channel reveals its features.json desc under th
     'aria-expanded',
     'false'
   );
-  await expect(page.locator('#dial-desc')).toHaveText(descByChannel.get('openclaw')!);
+  await expect(page.locator('#dial-desc')).toHaveText(descByChannel.get(channel)!);
 });
 
 test('the below-stage roster is exactly the features WITHOUT a channel', async ({ page }) => {
@@ -87,12 +89,15 @@ test('CRT channel keys: a digit tunes the channel and does NOT ride the floor el
 }) => {
   await page.addInitScript(() => sessionStorage.setItem('pix-booted', '1'));
   await page.goto('./');
-  // move focus INTO the studio (a dial button lives in the data-keys-scope region)
-  await page.locator('button.dial__ch').first().focus();
-  // channel 02 is 'openclaw' (showcase.json order) — '2' tunes it…
+  // Start on a different channel so a swallowed key cannot pass on a lucky default.
+  const [first, second] = channels;
+  const firstButton = page.locator(`button.dial__ch[data-ch="${first.id}"]`);
+  await firstButton.click();
+  await expect(page.locator(`[data-stage="${second.id}"]`)).toBeHidden();
+  await firstButton.focus();
   await page.keyboard.press('2');
-  await expect(page.locator('[data-stage="openclaw"]')).toBeVisible();
-  await expect(page.locator('button.dial__ch[data-ch="openclaw"]')).toHaveAttribute(
+  await expect(page.locator(`[data-stage="${second.id}"]`)).toBeVisible();
+  await expect(page.locator(`button.dial__ch[data-ch="${second.id}"]`)).toHaveAttribute(
     'aria-pressed',
     'true'
   );

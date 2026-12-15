@@ -13,7 +13,7 @@
   {
     "icon": "🪟",
     "name": "Floating desktop window",
-    "desc": "`pocket-office floating` opens a frameless, always-on-top desktop window of the office, not just a terminal TUI"
+    "desc": "`pocket-office` opens the illustrated office; ride the elevator from trading to Vivian’s executive room with ↑/↓"
   },
   {
     "icon": "🎛️",
@@ -24,7 +24,7 @@
   {
     "icon": "🐾",
     "name": "Office pets",
-    "desc": "A cat or dog (one per floor) roams desks, pantry, sofas; sleeps near idle agents. Click to pet — pixel-art hearts float up",
+    "desc": "A corgi explores the illustrated office and sometimes stops for a passing coworker to pet it. Vivian shares her floor with a gray cat. In the terminal office, click a pet for pixel-art hearts",
     "channel": "pets"
   },
   {
@@ -86,10 +86,10 @@
   {
     "icon": "🔎",
     "name": "Hover tooltips",
-    "desc": "Hover an agent for session duration, tool-call count and active-time %; hover any furniture — desks, sofas, plants, vending machine, printer — for its name",
+    "desc": "In the terminal office, hover over a coworker for session duration, tool calls and active time, or over furniture for its name",
     "pix": "magnify",
     "card": {
-      "blurb": "hover a coworker for session length, tool-call count and active-time %, or any desk or plant for its name."
+      "blurb": "In the terminal office, hover over a coworker for session stats or a desk or plant for its name."
     }
   },
   {

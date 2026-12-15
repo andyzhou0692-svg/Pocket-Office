@@ -4,7 +4,7 @@ mod sources_cli;
 
 use anyhow::Result;
 use clap::Parser;
-use pixtuoid::cli::{Cli, Cmd, SourceArgs, SourcesAction};
+use pixtuoid::cli::{Cli, Cmd, PopupAction, PublicTheme, SourceArgs, SourcesAction};
 use pixtuoid::{config, doctor, floating, init_pack, install, runtime, setup, sources, validate};
 
 fn main() -> Result<()> {
@@ -87,15 +87,7 @@ fn main() -> Result<()> {
              PIXTUOID_NO_TRUECOLOR_WARN=1 to silence."
         );
     }
-    // The typed LogLevel's as_str is exactly the old free-string levels, so
-    // every filter built in logging::init is unchanged — the enum only moved
-    // typo rejection to the clap seam (a typo used to parse as a bogus
-    // EnvFilter TARGET directive that silently filtered everything off,
-    // #157 class).
-    let log_level: &'static str = log_level.as_str();
-    let tui_active = matches!(&cmd, Cmd::Run { headless, .. } if !*headless)
-        || matches!(&cmd, Cmd::Floating { .. });
-    logging::init(tui_active, log_level);
+    logging::init(&cmd, log_level);
 
     match cmd {
         Cmd::Run {
@@ -106,12 +98,39 @@ fn main() -> Result<()> {
             let rc = build_run_config(source, cli_max_desks, headless)?;
             runtime::run(rc)
         }
-        Cmd::Floating { source } => {
+        Cmd::Floating {
+            source,
+            original_art_preview,
+            session,
+        } => {
+            if original_art_preview {
+                let cfg = build_run_config(source, None, true)?;
+                return floating::run_original_art(cfg, session);
+            }
+            if source.theme == Some(PublicTheme::Waterfront) {
+                anyhow::ensure!(source.socket.is_none() && source.projects_root.is_none() && source.pack_dir.is_none(),
+                    "Waterfront reads Codex sessions; --socket, --projects-root and --pack-dir apply only to the regular floating office");
+                return floating::run_waterfront(None, source.codex_sessions_root, false);
+            }
             // Floating reuses the TUI run prelude (theme/pack/pets/sources/log) but is
             // never headless and has no desk cap — capacity is seeded from the window.
             let rc = build_run_config(source, None, false)?;
             floating::run(rc)
         }
+        Cmd::Waterfront {
+            session,
+            codex_sessions_root,
+            status,
+        } => floating::run_waterfront(session, codex_sessions_root, status),
+        Cmd::Popup { action, .. } => match action {
+            PopupAction::Snapshot { file } => floating::save_companion_snapshot(&file),
+            PopupAction::ConnectCodex => floating::configure_companion_observer(true),
+            PopupAction::DisconnectCodex => floating::configure_companion_observer(false),
+            PopupAction::CodexEvent => {
+                floating::forward_companion_event();
+                Ok(())
+            }
+        },
         Cmd::ValidatePack { pack_dir } => validate::validate_pack(&pack_dir),
         Cmd::InitPack { dest, force } => init_pack::init_pack(&dest, force),
         Cmd::Doctor => doctor::run(&logging::log_file_path()).map(|report| print!("{report}")),
@@ -168,6 +187,7 @@ fn build_run_config(
     headless: bool,
 ) -> Result<runtime::RunConfig> {
     let SourceArgs {
+        theme: requested_theme,
         socket,
         projects_root,
         codex_sessions_root,
@@ -185,7 +205,10 @@ fn build_run_config(
     // onboarding apply couldn't succeed anyway: update_config refuses to
     // rewrite a malformed config). A missing file warns nothing ⇒ first run.
     let first_run = setup::is_first_run(&cfg, &cfg_path, !cfg_warnings.is_empty());
-    let theme = config::resolve_theme(&cfg);
+    let theme = match requested_theme {
+        Some(PublicTheme::Waterfront) => &pixtuoid_scene::theme::WATERFRONT,
+        _ => config::resolve_theme(&cfg),
+    };
     // The config seam's twin of the clap range(1..) guard: a config max-desks = 0
     // is ignored with a collected warning (eager `.or` argument on purpose — the
     // warning must fire even when the CLI flag overrides).

@@ -108,10 +108,8 @@ export interface ThemeShot {
   featured?: boolean; // shown first in the switcher
 }
 
-// Public office-theme manifest. It deliberately contains only 200West while
-// dormant palettes remain in the Rust renderer for a future product decision.
-// The Rust-side `public_site_exposes_only_two_hundred_west` test pins that
-// public contract.
+// Public office palettes, with the default first. Dormant renderer palettes
+// remain private; the Rust bridge tests these IDs against the live registry.
 export const THEMES: ThemeShot[] = themesData as ThemeShot[];
 
 interface WeatherShot {

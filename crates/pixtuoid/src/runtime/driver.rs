@@ -156,6 +156,14 @@ async fn run_async(cfg: RunConfig) -> Result<()> {
     }
 }
 
+pub(crate) fn codex_source(sessions_root: Option<PathBuf>) -> CodexSource {
+    let mut source = CodexSource::default_paths();
+    if let Some(root) = sessions_root {
+        source.sessions_root = root;
+    }
+    source
+}
+
 /// Build the runtime source set `run_async` spawns — the ONE place that set is
 /// constructed: the `HookRouter` (shared-socket owner) + the transcript-bearing
 /// watchers. A transcript source registered in the core registry but missing here
@@ -179,10 +187,7 @@ pub(crate) async fn build_source_set(
     let copilot_src = CopilotSource::default_paths();
     let omp_src = OmpSource::default_paths();
 
-    let mut codex_src = CodexSource::default_paths();
-    if let Some(p) = codex_sessions_root {
-        codex_src.sessions_root = p;
-    }
+    let mut codex_src = codex_source(codex_sessions_root);
 
     // #246: ONE shared child-end un-claim handle. The HookRouter's hook tee is the
     // PRODUCER (every source's SubagentStop rides the one shared socket it owns);

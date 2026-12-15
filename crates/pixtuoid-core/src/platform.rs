@@ -42,12 +42,8 @@ pub fn user_home_opt() -> Option<String> {
     )
 }
 
-/// The Codex home dir, matching codex's own precedence (`codex-rs`
-/// `find_codex_home`): `CODEX_HOME` if it's set to an EXISTING directory, else
-/// `<user_home>/.codex`. Used for BOTH the rollout sessions root
-/// (`source::codex::CodexSource::default_paths`) and the installer's
-/// `config.toml` path — so a user who points Codex at a custom home is watched,
-/// and gets hooks installed, in the right place on every platform.
+/// The rollout watcher's home. It may fall back on an invalid override because
+/// it only reads; the hook installer rejects that override instead.
 pub(crate) fn codex_home() -> PathBuf {
     resolve_codex_home(std::env::var("CODEX_HOME").ok(), user_home())
 }

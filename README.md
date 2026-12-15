@@ -5,7 +5,7 @@
 <h1 align="center">Pocket Office</h1>
 
 <p align="center">
-  <em>Your AI agents, visualized as pixel-art coworkers in a living terminal office.</em>
+  <em>Your real AI sessions, at work in an illustrated waterfront office.</em>
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="Pocket Office animated demo" width="800" />
+  <img src="docs/illustrated-office.png" alt="Pocket Office: coworkers in the illustrated trading room" width="800" />
 </p>
 
 ## What it is
@@ -34,11 +34,15 @@ Build the current release from source:
 ```bash
 git clone https://github.com/andyzhou0692-svg/Pocket-Office.git
 cd Pocket-Office
-cargo build --release -p pixtuoid
-mkdir -p "$HOME/.local/bin"
-install -m 755 target/release/pixtuoid "$HOME/.local/bin/pocket-office"
+cargo build --locked --release -p pixtuoid -p pixtuoid-hook
+sh crates/pixtuoid/scripts/install-built.sh target/release "$HOME/.local/bin"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 <!-- install:end -->
+
+If a new terminal doesn’t recognize `pocket-office`, add the `export PATH` line above to your shell profile (on a Mac using zsh, `~/.zshrc`). The installer doesn’t change your shell or app settings.
+
+If you’re upgrading, quit the old office before relaunching. The installer places the same hook helper under both names (`pocket-office-hook` and `pixtuoid-hook`) so existing connections can keep calling it. It doesn’t register hooks.
 
 Launch it:
 
@@ -46,21 +50,25 @@ Launch it:
 pocket-office
 ```
 
-Press `s` to connect Claude Code, Codex or another supported agent CLI. Start an agent in another terminal and its character will enter the office.
+This opens the illustrated office fullscreen on the trading floor. On a Mac, switch away and back with **⌘Tab** like any other app. **↑/↓** ride the elevator, **Tab** opens the live agent tree, **s** opens Skills, and **Shift+S** opens Chats. **Esc** backs out of a panel.
 
-Useful controls: `q` quit · `p` pause · `s` sources · `Tab` agent dashboard · `?` help · `↑↓/jk/PgUp/PgDn` floors.
+Press **O** in the illustrated office, or click **O popup** in the bottom bar, to open Vivian’s small always-on-top popup. Press **O** again to return to the same office without restarting session tracking. In the popup, **A** shows approvals, **P** edits your pin, and **F** controls the focus timer. While typing a pin, Enter saves it; letters are text, not window shortcuts.
 
-The always-on-top ambient window is available through:
+On your first launch, close the graphical window before opening `pocket-office run`. Press `s` to connect the agent tools you use, quit with `q`, then reopen `pocket-office`. The terminal and graphical offices use the same local connection, so run one at a time. Your existing connections and names carry over. `pocket-office floating` also opens the graphical office.
 
-```bash
-pocket-office floating
-```
+For the **Waterfront Studio** floating theme, run `pocket-office waterfront`.
+Vivian types during a real Codex turn, relaxes between turns, and raises her hand
+when the session is waiting. Click her desk for a close-up; click again to return.
+In a terminal outside Codex, `pocket-office waterfront --session THREAD_ID` follows
+one specific chat. Add `--status` to see the same state changes as text.
+This view reads local Codex activity; it makes no model calls, installs no hooks,
+and can run alongside your regular office.
 
 ### Local skill dashboard
 
 From a source checkout, run `python3 scripts/skill-monitor/server.py --open` (Python 3.11 or later). Open **Activity** and select a conversation to read excerpts from its two most recent completed exchanges. Messages are read on demand from local Codex or Claude records. The dashboard listens on `127.0.0.1`.
 
-In the terminal office, press **Shift+S** to open the same monitor, then **Tab** to **Chats** and **Enter** to read a conversation. **Esc** returns to the previous view. The macOS launcher starts both the local service and the terminal view. [Open Pocket Office Dashboard](scripts/skill-monitor/Open%20Pocket%20Office%20Dashboard.command). Set `POCKET_OFFICE_SKILL_PROJECT` to the workspace whose skills and hooks you want to inspect.
+In the terminal office, press **Shift+S** to open the same monitor, then **Tab** to **Chats** and **Enter** to read a conversation. **Esc** returns to the previous view. The [macOS dashboard shortcut](scripts/skill-monitor/Open%20Pocket%20Office%20Dashboard.command) starts the local service and opens the terminal view. It uses a prebuilt office and does not install or compile anything. If needed, set `POCKET_OFFICE_PYTHON` to the absolute path of an existing Python 3.11+ interpreter and `POCKET_OFFICE_BIN` to an existing office executable. Set `POCKET_OFFICE_SKILL_PROJECT` to choose the workspace to inspect.
 
 ## Features
 
@@ -69,19 +77,19 @@ In the terminal office, press **Shift+S** to open the same monitor, then **Tab**
 |---|---|---|
 | 🏢 | **Multi-agent office** | Each agent session gets a desk; overflow agents auto-fill new floors |
 | 🛗 | **Multi-floor office** | PageUp/PageDown/↑↓/jk to navigate floors with slide transition |
-| 🪟 | **Floating desktop window** | `pocket-office floating` opens a frameless, always-on-top desktop window of the office, not just a terminal TUI |
+| 🪟 | **Floating desktop window** | `pocket-office` opens the illustrated office; ride the elevator from trading to Vivian’s executive room with ↑/↓ |
 | 🎛️ | **Vibing** | 200West stays on screen while a sun and moon arc the Hudson skyline and weather rolls past the windows (rain, storm, snow, fog, overcast, windy, smog) |
-| 🐾 | **Office pets** | A cat or dog (one per floor) roams desks, pantry, sofas; sleeps near idle agents. Click to pet — pixel-art hearts float up |
+| 🐾 | **Office pets** | A corgi explores the illustrated office and sometimes stops for a passing coworker to pet it. Vivian shares her floor with a gray cat. In the terminal office, click a pet for pixel-art hearts |
 | 🗂️ | **Agent tree dashboard** | Tab opens a foldable tree of every floor's agents — badged by CLI, with activity tints and tool-call counts |
 | 🧭 | **Office spaces** | Cubicles, a meeting lounge, and a pantry — the office is laid out in distinct furnished zones, not just a grid of identical desks |
 | <img src="docs/images/pix-icons/walk.png" alt=""> | **Animated characters** | Typing, waiting (`?`), sleeping (z's), walking with A\*-routed pathfinding |
 | <img src="docs/images/pix-icons/palette.png" alt=""> | **Team palette** | Shirt + pants colored by working directory (same repo → same color, a glanceable org-chart); hair/skin per agent. 16 curated outfits |
 | <img src="docs/images/pix-icons/glow.png" alt=""> | **Per-tool monitor glow** | Edit = blue, Bash = orange, Read = cyan — scannable at a glance |
-| <img src="docs/images/pix-icons/magnify.png" alt=""> | **Hover tooltips** | Hover an agent for session duration, tool-call count and active-time %; hover any furniture — desks, sofas, plants, vending machine, printer — for its name |
+| <img src="docs/images/pix-icons/magnify.png" alt=""> | **Hover tooltips** | In the terminal office, hover over a coworker for session duration, tool calls and active time, or over furniture for its name |
 | <img src="docs/images/pix-icons/shield.png" alt=""> | **Hook-safe** | The shim always exits 0 — a stuck visualizer can never block your agent |
 <!-- features:end -->
 
-Pocket Office adds five persistent residents, three additional quiet-period coworkers, higher-detail character faces and richer office assets. Vivian represents the real root session. Real subagents can appear as Tom, Jess, Amy or Alison through local zero-token keyword preferences, with recurring roster names for overflow. The office shows every active or waiting agent and uses idle coworkers only to reach a minimum population of eight. Completed working avatars walk out before quiet coworkers take their seats. The public build currently shows only `200West`, including Hudson traffic, occasional yachts and a suited paddleboard commuter.
+The bottom bar counts live sessions separately from decorative residents. All working or waiting coworkers have a place. If a floor fills up, **←/→** visits its extra rooms without changing floors. Vivian has one workstation in her private gallery, behind the board table.
 
 ## Supported tools
 
@@ -100,11 +108,11 @@ _\* experimental — limited testing, unsigned binaries._
 
 ## Configuration
 
-Configuration currently lives at `~/.config/pixtuoid/config.toml`. This inherited path remains stable so existing users and hook integrations do not break. Every key is optional. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for desk capacity, persistent visual names, pets, custom sprite packs and furniture positions. The office theme is fixed to `200West` for now.
+Pocket Office uses `~/.config/pocket-office/config.toml` on a fresh install. If your only settings file is in the older `~/.config/pixtuoid/` folder, the app keeps using it. See [configuration](docs/CONFIGURATION.md) to set desk capacity, names, pets or a custom sprite pack. The default desktop shows the illustrated 200West rooms; `pocket-office run --theme waterfront` changes only the terminal palette for that run.
 
 ## How it works
 
-Agent CLIs emit local lifecycle events through a hook shim or read-only transcript watching. A reducer turns those events into office state and the shared renderer paints the terminal, floating window and web surfaces.
+Agent CLIs emit local lifecycle events through a hook shim or read-only transcript watching. Both the desktop and terminal use that same office state and movement logic. The desktop draws the illustrated rooms; the terminal uses half-block sprites.
 
 Pocket Office retains the inherited internal Rust crate and binary names (`pixtuoid*`) for compatibility. The user-facing launch command is `pocket-office`.
 
