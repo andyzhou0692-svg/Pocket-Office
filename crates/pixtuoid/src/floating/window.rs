@@ -19,6 +19,8 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
+#[cfg(target_os = "macos")]
+use winit::platform::macos::{WindowAttributesExtMacOS, WindowExtMacOS};
 use winit::window::{Fullscreen, ResizeDirection, Window, WindowId, WindowLevel};
 
 use super::illustrated_stage::Nav;
@@ -50,6 +52,8 @@ pub(crate) struct FloatingApp {
     epoch: Instant,
     title: String,
     office: OfficePresentation,
+    #[cfg(target_os = "macos")]
+    focus_first_office_frame: bool,
     theme: &'static Theme,
     pack: Pack,
     config_path: PathBuf,
@@ -97,20 +101,45 @@ fn startup_fullscreen(illustrated: bool) -> Option<Fullscreen> {
 }
 
 #[cfg(target_os = "macos")]
+fn mac_observed_fullscreen(native: Option<Fullscreen>, simple: bool) -> Option<Fullscreen> {
+    native.or_else(|| startup_fullscreen(simple))
+}
+
+#[cfg(target_os = "macos")]
 fn initial_mac_window(
     attrs: winit::window::WindowAttributes,
-    mode: Option<Fullscreen>,
+    illustrated: bool,
 ) -> winit::window::WindowAttributes {
-    // winit/AppKit retries a failed Space transition (e.g. when launched from a
-    // fullscreen Terminal) ONLY for fullscreen requested on the initial attributes.
-    attrs.with_fullscreen(mode)
+    // Create the saved windowed frame invisibly, then fill this desktop BEFORE
+    // showing it. Native fullscreen would open a new, potentially inactive Space.
+    attrs
+        .with_visible(!illustrated)
+        .with_has_shadow(true)
+        .with_titlebar_hidden(!illustrated)
+}
+
+fn observed_fullscreen(window: &Window) -> Option<Fullscreen> {
+    #[cfg(target_os = "macos")]
+    return mac_observed_fullscreen(window.fullscreen(), window.simple_fullscreen());
+    #[cfg(not(target_os = "macos"))]
+    window.fullscreen()
+}
+
+fn present_fullscreen(window: &Window, mode: Option<Fullscreen>) {
+    #[cfg(target_os = "macos")]
+    if window.fullscreen().is_none() {
+        // Simple fullscreen covers NSScreen.frame immediately. winit saves the
+        // normal frame/style and restores the Dock/menu presentation on exit.
+        window.set_simple_fullscreen(mode.is_some());
+        return;
+    }
+    // Also let Escape exit a native fullscreen entered via the green button.
+    window.set_fullscreen(mode);
 }
 
 struct OfficePresentation {
     windowed: FloatingConfig,
     fullscreen: Option<Fullscreen>,
-    #[cfg(target_os = "macos")]
-    restore_on_first_exit: bool,
 }
 
 impl OfficePresentation {
@@ -118,8 +147,6 @@ impl OfficePresentation {
         Self {
             windowed,
             fullscreen: startup_fullscreen(illustrated),
-            #[cfg(target_os = "macos")]
-            restore_on_first_exit: false,
         }
     }
 
@@ -131,12 +158,6 @@ impl OfficePresentation {
         position: Option<PhysicalPosition<i32>>,
     ) -> bool {
         self.fullscreen = fullscreen;
-        #[cfg(target_os = "macos")]
-        if self.restore_on_first_exit {
-            // Native fullscreen at creation uses the screen frame as AppKit's
-            // fallback windowed rectangle. Don't persist it during the transition.
-            return false;
-        }
         let Some((width, height)) = windowed_size(size, scale, self.fullscreen.is_some()) else {
             return false;
         };
@@ -240,6 +261,8 @@ impl FloatingApp {
             epoch: Instant::now(),
             title: String::new(),
             office: OfficePresentation::new(cfg, !custom),
+            #[cfg(target_os = "macos")]
+            focus_first_office_frame: false,
             theme,
             pack,
             config_path,
@@ -277,8 +300,11 @@ impl FloatingApp {
         self.persist_geometry();
         self.popup_active = true;
         if let Some(window) = self.window.take() {
-            // Releasing the native fullscreen window also releases its macOS Space.
-            // The stage, reducer, inspector and current floor stay alive.
+            // The Dock/menu visibility belongs to the process, not the window.
+            #[cfg(target_os = "macos")]
+            if window.simple_fullscreen() {
+                window.set_simple_fullscreen(false);
+            }
             window.set_visible(false);
             self.surface = None;
             self.context = None;
@@ -293,6 +319,7 @@ impl FloatingApp {
         self.popup_active = false;
         self.title.clear();
         self.resumed(event_loop);
+        #[cfg(not(target_os = "macos"))]
         if let Some(window) = self.window.as_ref() {
             window.focus_window();
         }
@@ -326,33 +353,12 @@ impl FloatingApp {
     fn remember_geometry(&mut self) -> bool {
         self.window.as_ref().is_some_and(|w| {
             self.office.remember(
-                w.fullscreen(),
+                observed_fullscreen(w),
                 w.inner_size(),
                 w.scale_factor(),
                 w.outer_position().ok(),
             )
         })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn restore_initial_windowed_rect(&mut self, event_loop: &ActiveEventLoop) {
-        if !self.office.restore_on_first_exit {
-            return;
-        }
-        let Some(w) = &self.window else { return };
-        // set_fullscreen(None) changes winit's flag before the animation ends.
-        // The titled frame is available only when AppKit returns to a desktop.
-        if w.fullscreen().is_some() || w.outer_size().height <= w.inner_size().height {
-            return;
-        }
-        self.office.restore_on_first_exit = false;
-        let rect = self.office.windowed;
-        let _ = w.request_inner_size(LogicalSize::new(rect.width, rect.height));
-        if let (Some(x), Some(y)) = (rect.x, rect.y) {
-            if position_on_a_monitor(event_loop, x, y, rect.width, rect.height) {
-                w.set_outer_position(PhysicalPosition::new(x, y));
-            }
-        }
     }
 
     fn navigate(&mut self, nav: Nav) {
@@ -398,14 +404,14 @@ impl FloatingApp {
         let Some(enter) = fullscreen_shortcut(
             key,
             self.inspector.title().is_some(),
-            window.fullscreen().is_some(),
+            observed_fullscreen(&window).is_some(),
         ) else {
             return false;
         };
         if enter {
             self.persist_geometry();
         }
-        window.set_fullscreen(startup_fullscreen(enter));
+        present_fullscreen(&window, startup_fullscreen(enter));
         true
     }
 
@@ -644,11 +650,7 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
         });
         #[cfg(target_os = "macos")]
         {
-            use winit::platform::macos::WindowAttributesExtMacOS;
-            self.office.restore_on_first_exit = mode.is_some();
-            attrs = initial_mac_window(attrs, mode)
-                .with_has_shadow(true)
-                .with_titlebar_hidden(self.illustrated.is_none());
+            attrs = initial_mac_window(attrs, self.illustrated.is_some());
         }
         #[cfg(target_os = "windows")]
         {
@@ -664,9 +666,13 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 return;
             }
         };
-        #[cfg(not(target_os = "macos"))]
-        if let Some(mode) = mode {
-            window.set_fullscreen(Some(mode));
+        if mode.is_some() {
+            present_fullscreen(&window, mode);
+        }
+        #[cfg(target_os = "macos")]
+        if self.illustrated.is_some() {
+            window.set_visible(true);
+            self.focus_first_office_frame = true;
         }
         let context = match softbuffer::Context::new(window.clone()) {
             Ok(c) => c,
@@ -726,7 +732,20 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 self.persist_geometry();
                 event_loop.exit();
             }
-            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::RedrawRequested => {
+                self.redraw();
+                #[cfg(target_os = "macos")]
+                if std::mem::take(&mut self.focus_first_office_frame) {
+                    if let Some(window) = &self.window {
+                        // Application activation during launch can precede a key
+                        // window. Present once, then leave later Cmd-Tab alone.
+                        if let Ok(pid) = i32::try_from(std::process::id()) {
+                            crate::focus::activate_os(pid);
+                        }
+                        window.focus_window();
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
@@ -819,8 +838,6 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
             }
             popup.poll_hidden_relay(Instant::now());
         }
-        #[cfg(target_os = "macos")]
-        self.restore_initial_windowed_rect(event_loop);
         // Real and render-only agents animate continuously (walk/breathe — time-driven), so
         // tick ~30fps WHILE either can be drawn. When the office is EMPTY because it has no
         // real agents and no free desk for a visual coworker, we don't go fully idle: the
@@ -891,12 +908,20 @@ mod elevator_tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn mac_fullscreen_is_requested_at_creation_to_retry_interrupted_space_transitions() {
-        for illustrated in [true, false] {
-            let mode = startup_fullscreen(illustrated);
-            let attrs = initial_mac_window(Window::default_attributes(), mode.clone());
-            assert_eq!(attrs.fullscreen, mode);
-        }
+    fn mac_office_uses_the_current_desktop_and_tracks_both_fullscreen_styles() {
+        let fullscreen = startup_fullscreen(true);
+        let attrs = initial_mac_window(Window::default_attributes(), true);
+        assert!(attrs.fullscreen.is_none(), "must not create a second Space");
+        assert!(
+            !attrs.visible,
+            "do not flash a small window before presentation"
+        );
+        assert_eq!(mac_observed_fullscreen(None, true), fullscreen);
+        assert_eq!(
+            mac_observed_fullscreen(fullscreen.clone(), false),
+            fullscreen
+        );
+        assert_eq!(mac_observed_fullscreen(None, false), None);
     }
 
     #[cfg(target_os = "macos")]
@@ -910,15 +935,14 @@ mod elevator_tests {
             opacity: 1.0,
         };
         let mut office = OfficePresentation::new(saved, true);
-        office.restore_on_first_exit = true;
         assert!(!office.remember(
-            None,
+            mac_observed_fullscreen(None, true),
             PhysicalSize::new(3200, 2000),
             2.,
             Some(PhysicalPosition::new(0, 0))
         ));
         assert_eq!(office.windowed, saved);
-        assert!(office.fullscreen.is_none());
+        assert!(office.fullscreen.is_some());
     }
 
     #[test]
