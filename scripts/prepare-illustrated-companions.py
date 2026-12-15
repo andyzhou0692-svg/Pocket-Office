@@ -1,14 +1,21 @@
-"""Register the three rows of the painted companion master to a common foot line."""
-import sys
+"""Register companion walk cycles, optionally replacing only the regular pets."""
+import argparse
 from pathlib import Path
 
 from PIL import Image
 
 
-def pack(source, dest):
+def pack(source, dest, pets_only=False):
     master = Image.open(source).convert("RGBA")
-    rows, cols, width, height = 3, 4, 64, 52
-    sheet = Image.new("RGBA", (cols * width, rows * height))
+    cols, width, height = 4, 64, 52
+    rows = 2 if pets_only else 3
+    size = (cols * width, 3 * height)
+    sheet = Image.open(dest).convert("RGBA") if pets_only else Image.new("RGBA", size)
+    if sheet.size != size:
+        raise ValueError("Unexpected registered companion atlas size")
+    if pets_only:
+        # OpenClaw's third row is a live status mascot, not an office pet.
+        sheet.paste((0, 0, 0, 0), (0, 0, sheet.width, rows * height))
     for row in range(rows):
         frames = []
         for col in range(cols):
@@ -29,4 +36,10 @@ def pack(source, dest):
 
 
 if __name__ == "__main__":
-    pack(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("dest", type=Path)
+    parser.add_argument("--pets-only", action="store_true",
+                        help="replace gray cat and corgi; retain the destination's lobster")
+    args = parser.parse_args()
+    pack(args.source, args.dest, args.pets_only)

@@ -10,17 +10,13 @@ const TARGET: (i32, i32) = (1071, 345);
 const TAKEOFF: (i32, i32) = (747, 410);
 const ARC_HEIGHT: f32 = 64.;
 const ADULT: (u32, u32) = (76, 127);
-const ONLOOKERS: [(&str, i32, i32); 4] = [
-    ("Market visitor A", 647, 477),
-    ("Market visitor B", 708, 490),
-    ("Market visitor C", 912, 484),
-    ("Market visitor D", 984, 495),
-];
+const ONLOOKERS: [(i32, i32); cast::EVENT_ONLOOKERS] =
+    [(647, 477), (708, 490), (912, 484), (984, 495)];
 
 // The original performer wears a golden helmet. Fit it to the registered crown
 // of the stock dark-suit cel once; turning that same cel preserves its identity in flight.
 static COSTUME: LazyLock<Result<(RgbaImage, RgbaImage), String>> = LazyLock::new(|| {
-    let mut suit = cast::standing("Alex", Direction::Right)
+    let mut suit = cast::standing(cast::Look::Event(0), Direction::Right)
         .map_err(|e| e.to_string())?
         .clone();
     for y in 8_i32..29 {
@@ -46,7 +42,7 @@ static COSTUME: LazyLock<Result<(RgbaImage, RgbaImage), String>> = LazyLock::new
 
 fn standing(art: &'static RgbaImage, feet: (i32, i32), height: u32) -> Layer<'static> {
     Layer {
-        art,
+        art: std::borrow::Cow::Borrowed(art),
         x: feet.0 - ADULT.0 as i32 / 2,
         y: feet.1 - height as i32,
         w: ADULT.0,
@@ -68,7 +64,7 @@ pub(super) fn add_cast(layers: &mut Vec<Layer<'static>>, phase: Phase) -> Result
     };
     let mix = |a: i32, b: i32| a as f32 + (b - a) as f32 * travel;
     let performer_x = mix(TAKEOFF.0, TARGET.0).round() as i32;
-    for (i, &(name, x, y)) in ONLOOKERS.iter().enumerate() {
+    for (i, &(x, y)) in ONLOOKERS.iter().enumerate() {
         if dispersed && i % 2 == 1 {
             continue;
         }
@@ -77,7 +73,11 @@ pub(super) fn add_cast(layers: &mut Vec<Layer<'static>>, phase: Phase) -> Result
         } else {
             Direction::Left
         };
-        layers.push(standing(cast::standing(name, facing)?, (x, y), ADULT.1));
+        layers.push(standing(
+            cast::standing(cast::Look::Event(1 + i), facing)?,
+            (x, y),
+            ADULT.1,
+        ));
     }
     let (suit, flying) = COSTUME.as_ref().map_err(|s| anyhow!("{s}"))?;
     let performer = match phase {
@@ -86,7 +86,7 @@ pub(super) fn add_cast(layers: &mut Vec<Layer<'static>>, phase: Phase) -> Result
             let y = mix(TAKEOFF.1, TARGET.1) - ARC_HEIGHT * (4. * travel * (1. - travel));
             // After the quarter turn the helmet center is (143,44) on the 160×96 cel.
             Layer {
-                art: flying,
+                art: std::borrow::Cow::Borrowed(flying),
                 x: performer_x - (ADULT.1 * 143 / flying.width()) as i32,
                 y: y.round() as i32 - (ADULT.0 * 44 / flying.height()) as i32,
                 w: ADULT.1,

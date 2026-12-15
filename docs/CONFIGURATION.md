@@ -115,7 +115,14 @@ from trading through the ordinary office to Vivian’s executive gallery. **←/
 only changes rooms on the same floor. If more than seven coworkers are idle on one page, the extras appear on
 another page; active and waiting sessions aren't subject to that limit.
 
-Ambient conversations appear above coworkers who meet. **Tab** opens the live
+With the default pets enabled, the trading and regular floors have a corgi;
+Vivian’s executive room has a gray cat. These use your existing dog and cat
+names. Disabling a species hides it on its assigned floors.
+
+Ambient conversations appear above coworkers who meet. In 200West, idle
+neighbors also trade short remarks across their desks; someone working or
+waiting for approval won't join in. These lines are written for the office,
+not taken from your chats. **Tab** opens the live
 agent tree. **s** opens Skills and **Shift+S** opens Chats in the local dashboard.
 **Esc** backs out of a panel. Chat history and ambient dialogue are
 separate: opening the browser does not make the coworkers speak.

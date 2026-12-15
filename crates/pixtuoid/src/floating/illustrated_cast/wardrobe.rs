@@ -60,6 +60,39 @@ pub(super) fn base(extra: usize) -> usize {
     1 + extra % BASES
 }
 
+// Contrasting woven bands on the EXISTING garment mask. Colors follow the
+// office palette; undyed skin, hair, hands, shadows and furniture are untouched.
+const THREADS: [[u8; 3]; 8] = [
+    [224, 181, 110],
+    [109, 183, 177],
+    [184, 131, 168],
+    [140, 166, 202],
+    [187, 103, 84],
+    [145, 172, 110],
+    [215, 200, 172],
+    [99, 116, 157],
+];
+pub(super) const TREATMENTS: usize = THREADS.len();
+
+pub(super) fn weave(cel: &RgbaImage, undyed: &RgbaImage, treatment: usize) -> RgbaImage {
+    let thread = THREADS[treatment % TREATMENTS];
+    const BAND: u32 = 12;
+    let mut out = cel.clone();
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        if p == undyed.get_pixel(x, y) {
+            continue;
+        }
+        if y % BAND >= BAND / 2 {
+            continue;
+        }
+        let shade = (u32::from(p[0]) + 2 * u32::from(p[1]) + u32::from(p[2])) / 4;
+        for (channel, tint) in thread.iter().enumerate() {
+            p[channel] = ((shade + 2 * u32::from(*tint)) / 3) as u8;
+        }
+    }
+    out
+}
+
 pub(super) fn dye(src: &RgbaImage, furniture: Option<&RgbaImage>, extra: usize) -> RgbaImage {
     let index = base(extra);
     let tone = CLOTH[extra / BASES];

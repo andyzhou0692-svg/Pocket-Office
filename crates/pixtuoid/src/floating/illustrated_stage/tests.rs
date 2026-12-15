@@ -13,7 +13,7 @@ fn now() -> SystemTime {
 fn stage() -> Stage {
     Stage::new(
         BTreeMap::new(),
-        vec![Pet::defaulted(PetKind::Cat)],
+        PetKind::ALL.iter().copied().map(Pet::defaulted).collect(),
         pixtuoid_scene::embedded_pack::load_sprite_pack(None).unwrap(),
     )
 }
@@ -309,7 +309,7 @@ fn background_residents_are_labeled_and_never_report_tool_activity() {
         .actors
         .iter()
         .all(|a| a.resident && a.state == State::Idle));
-    assert!(frame.pets.iter().any(|p| p.kind == StagePetKind::Cat));
+    assert!(frame.pets.iter().any(|p| p.kind == StagePetKind::Dog));
     assert!(!frame.pets.iter().any(|p| p.kind == StagePetKind::Lobster));
     stage.navigate(Nav::Up);
     stage.navigate(Nav::Up);
@@ -321,6 +321,70 @@ fn background_residents_are_labeled_and_never_report_tool_activity() {
 }
 
 #[test]
+fn pet_species_follow_the_room_even_on_overflow_pages_and_respect_opt_out() {
+    let mut stage = stage();
+    let state = SceneState::uniform(16);
+    for (room, expected) in [
+        (Room::Trading, StagePetKind::Dog),
+        (Room::Standard, StagePetKind::Dog),
+        (Room::Vivian, StagePetKind::Cat),
+    ] {
+        for page in [0, 1] {
+            let pets = stage.pets_on_floor(room, &state, 0, page, now());
+            assert_eq!(pets.len(), 1);
+            assert_eq!(pets[0].kind, expected);
+        }
+    }
+    stage.pets.retain(|p| p.kind == PetKind::Cat);
+    assert!(stage
+        .pets_on_floor(Room::Trading, &state, 0, 0, now())
+        .is_empty());
+    stage.pets.clear();
+    assert!(stage
+        .pets_on_floor(Room::Vivian, &state, 2, 0, now())
+        .is_empty());
+}
+
+#[test]
+fn quiet_neighbors_exchange_two_readable_turns_soon_after_launch() {
+    let mut stage = stage();
+    let scene = SceneState::uniform(16);
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let mut turns = Vec::new();
+    for sec in 0..18 {
+        let frame = stage.frame(&scene, now() + Duration::from_secs(sec), theme);
+        let mut speaking = frame.actors.iter().filter(|a| a.speech.is_some());
+        if let Some(actor) = speaking.next() {
+            assert!(speaking.next().is_none());
+            assert_eq!(actor.state, State::Idle);
+            assert!(actor.resident);
+            assert_ne!(actor.action, Action::Sleep, "wake before speaking");
+            let turn = (actor.id, actor.speech.unwrap());
+            if turns.last() != Some(&turn) {
+                turns.push(turn);
+                if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+                    super::super::illustrated::render(&frame, sec * 1000, false)
+                        .unwrap()
+                        .save(
+                            std::path::PathBuf::from(dir)
+                                .join(format!("desk-talk-{}.png", turns.len())),
+                        )
+                        .unwrap();
+                }
+            }
+        }
+    }
+    assert_eq!(
+        turns.len(),
+        2,
+        "a readable exchange before the first wander"
+    );
+    assert_ne!(turns[0].0, turns[1].0);
+    assert_ne!(turns[0].1, turns[1].1);
+    assert!(scene.agents.is_empty(), "dialogue is strictly display-only");
+}
+
+#[test]
 fn ambient_dialogue_appears_above_its_speaker_with_the_office_theme() {
     use super::super::illustrated_room::CANVAS;
     let mut stage = stage();
@@ -329,10 +393,24 @@ fn ambient_dialogue_appears_above_its_speaker_with_the_office_theme() {
     // Observe the normal resident walk cycle until a pair really meets.
     for seconds in 0..900 {
         let mut frame = stage.frame(&scene, now() + Duration::from_secs(seconds), theme);
-        let Some(speaker) = frame.actors.iter().find(|a| a.speech.is_some()) else {
+        let Some(speaker) = frame
+            .actors
+            .iter()
+            .find(|a| a.speech.is_some() && a.at != room(frame.role).stations()[a.desk].feet())
+        else {
             continue;
         };
         let text = speaker.speech.unwrap();
+        let visits = &stage.engines[&stage.current].visits;
+        let (venue, spot) = visits[&speaker.id];
+        assert_eq!(speaker.at, spot, "don't speak before reaching the room");
+        assert!(!matches!(speaker.action, Action::Walk { .. }));
+        assert!(
+            frame.actors.iter().any(|a| a.id != speaker.id
+                && !matches!(a.action, Action::Walk { .. })
+                && visits.get(&a.id) == Some(&(venue, a.at))),
+            "don't talk to someone still crossing the floor"
+        );
         assert!(
             !pixtuoid_scene::chitchat::CHITCHAT_LINES.contains(&text),
             "{text}"
@@ -405,6 +483,37 @@ fn cold_office_residents_start_in_their_own_chairs_then_wander() {
 }
 
 #[test]
+fn simultaneous_namesakes_keep_their_labels_but_only_one_has_the_named_art() {
+    let mut scene = SceneState::uniform(16);
+    let mut reducer = Reducer::new();
+    let ids = ["Alex", "Alex (ops)", "visiting analyst", "visiting analyst"].map(|label| {
+        let token = format!("guest-{}", scene.agents.len());
+        let id = real(&mut scene, &mut reducer, "codex", &token);
+        scene.agents.get_mut(&id).unwrap().label = label.into();
+        id
+    });
+    let frame = stage().frame(&scene, now(), &pixtuoid_scene::theme::GOLDMAN);
+    let ours = ids.map(|id| frame.actors.iter().find(|a| a.id == id).unwrap());
+    assert_eq!(
+        ours.iter()
+            .filter(|a| a.look == Look::Named("Alex"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        ours.map(|a| a.label.as_str()),
+        ["Alex", "Alex (ops)", "visiting analyst", "visiting analyst"]
+    );
+    assert_eq!(
+        ours.into_iter()
+            .map(|a| a.look)
+            .collect::<HashSet<_>>()
+            .len(),
+        ids.len()
+    );
+}
+
+#[test]
 fn a_real_new_session_walks_in_without_becoming_active() {
     let mut scene = SceneState::uniform(16);
     let id = real(&mut scene, &mut Reducer::new(), "codex", "arrival");
@@ -423,6 +532,47 @@ fn a_real_new_session_walks_in_without_becoming_active() {
         actor.at
     };
     assert_ne!(observe(120), observe(1200));
+}
+
+#[test]
+fn real_entry_crosses_the_illustrated_floor_at_a_stroll_all_the_way_to_the_chair() {
+    let mut scene = SceneState::uniform(16);
+    let id = real(&mut scene, &mut Reducer::new(), "codex", "paced-arrival");
+    scene.agents.get_mut(&id).unwrap().label = "Tom (Head of IBD)".into();
+    let start = scene.agents[&id].created_at;
+    let theme = &pixtuoid_scene::theme::GOLDMAN;
+    let mut stage = stage();
+    let step_ms = 100;
+    let mut last = Room::Trading.landmarks().door;
+    let mut peak = 0;
+    let mut arrival = None;
+    let mut distance = 0;
+    let proof = std::env::var_os("POCKET_OFFICE_WALK_PROOF_DIR").map(std::path::PathBuf::from);
+    for ms in (0..=24_000).step_by(step_ms) {
+        let frame = stage.frame(&scene, start + Duration::from_millis(ms), theme);
+        if let Some(dir) = &proof {
+            let pixels = super::super::illustrated::render(&frame, ms, false).unwrap();
+            pixels.save(dir.join(format!("walk-{ms:05}.png"))).unwrap();
+        }
+        let actor = frame.actors.iter().find(|a| a.id == id).unwrap();
+        let travelled = (last.x - actor.at.x).abs() + (last.y - actor.at.y).abs();
+        peak = peak.max(travelled);
+        distance += travelled;
+        last = actor.at;
+        assert_eq!(actor.state, State::Idle);
+        if !matches!(actor.action, Action::Walk { .. })
+            && actor.at == Room::Trading.stations()[actor.desk].feet()
+        {
+            arrival = Some(ms);
+            break;
+        }
+    }
+    let ms = arrival.expect("arrival must finish even after the engine stops walking");
+    eprintln!("illustrated entrance: {distance}px in {ms}ms, peak {peak}px/{step_ms}ms");
+    // One adult (about 150 px tall) should not cover its own height in a second.
+    // The cap applies at engine arrival too; a slowed walk that teleports there fails.
+    assert!(peak <= 15, "{peak}px in one tenth of a second");
+    assert!(ms >= 8_000, "long entrance took only {ms}ms");
 }
 
 #[test]

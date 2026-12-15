@@ -2,6 +2,7 @@
 //! only within the state chosen by the office, never a different activity.
 use anyhow::{anyhow, ensure, Context, Result};
 use image::{imageops, ImageFormat, Rgba, RgbaImage};
+use std::borrow::Cow;
 use std::sync::{LazyLock, OnceLock};
 mod wardrobe;
 
@@ -24,6 +25,9 @@ pub(super) enum Direction {
 const NAMES: [&str; 8] = [
     "Vivian", "Tom", "Tristan", "Alex", "Amy", "Jess", "Maya", "Alison",
 ];
+// The original rows still supply the guest wardrobe. New portraits replace
+// only the named person, in desk and aisle views together.
+const PROFILE_ROWS: &str = include_str!("waterfront_art/cast_profiles.txt");
 const DESK: (u32, u32) = (100, 96);
 const TORSO: (u32, u32) = (64, 66);
 const WALK: (u32, u32) = (96, 160);
@@ -32,20 +36,52 @@ const TORSO_LEFT: i64 = 16;
 const UNDER_LIP: u32 = 75;
 const WALK_CELS: usize = 8;
 
-fn identity(name: &str) -> usize {
-    let first = name
-        .trim()
+fn given_name(name: &str) -> &str {
+    name.trim()
         .split(|c: char| !c.is_alphabetic())
         .next()
-        .unwrap_or("");
-    if let Some(i) = NAMES.iter().position(|key| first.eq_ignore_ascii_case(key)) {
-        return i;
+        .unwrap_or("")
+}
+
+// Four market spectators and their helmeted performer own the last five
+// outfits. They aren't sessions, even when the trading floor is full.
+pub(super) const EVENT_ONLOOKERS: usize = 4;
+pub(super) const GUEST_LOOKS: usize = wardrobe::COUNT - EVENT_ONLOOKERS - 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Look {
+    Named(&'static str),
+    Guest(usize),
+    Event(usize),
+}
+
+pub(super) fn canonical(label: &str) -> Option<&'static str> {
+    let label = label.trim();
+    let full = label
+        .strip_suffix(')')
+        .and_then(|s| s.split_once(" ("))
+        .map_or(label, |(s, _)| s.trim());
+    if full.eq_ignore_ascii_case("Tristan Pembroke") {
+        return Some("Tristan");
     }
-    NAMES.len() + wardrobe::extra(name)
+    NAMES
+        .into_iter()
+        .chain(crate::runtime::RECURRING_AGENT_NAMES)
+        .find(|s| full.eq_ignore_ascii_case(s))
+}
+
+impl From<&str> for Look {
+    fn from(name: &str) -> Self {
+        canonical(name).map_or_else(
+            || Self::Guest(wardrobe::extra(name) % GUEST_LOOKS),
+            Self::Named,
+        )
+    }
 }
 
 type Variants = (Vec<RgbaImage>, Vec<RgbaImage>);
 struct Bank {
+    profiles: Vec<&'static str>,
     desks: Vec<Vec<RgbaImage>>,
     walkers: Vec<Vec<RgbaImage>>,
     empty: RgbaImage,
@@ -75,6 +111,8 @@ fn load_atlas(bytes: &[u8], expected: (u32, u32), label: &'static str) -> Result
 
 impl Bank {
     fn load() -> Result<Self> {
+        let profiles: Vec<_> = PROFILE_ROWS.lines().collect();
+        let rows = NAMES.len() + profiles.len();
         let original = load_atlas(
             include_bytes!("waterfront_art/station.png"),
             (DESK.0 * 4, DESK.1 * 2),
@@ -82,19 +120,19 @@ impl Bank {
         )?;
         let bodies = load_atlas(
             include_bytes!("waterfront_art/cast_seated.png"),
-            (TORSO.0 * 4, TORSO.1 * (NAMES.len() - 1) as u32),
+            (TORSO.0 * 4, TORSO.1 * (rows - 1) as u32),
             "illustrated seated actors",
         )?;
         let feet = load_atlas(
             include_bytes!("waterfront_art/cast_walk.png"),
-            (WALK.0 * WALK_CELS as u32, WALK.1 * NAMES.len() as u32),
+            (WALK.0 * WALK_CELS as u32, WALK.1 * rows as u32),
             "illustrated walking actors",
         )?;
         let mut approved: Vec<_> = (0..8)
             .map(|i| tile(&original, DESK, i % 4, i / 4))
             .collect();
         let empty = approved.pop().context("no empty registered desk")?;
-        let mut desks = Vec::with_capacity(NAMES.len());
+        let mut desks = Vec::with_capacity(rows);
         // Below the table the original atlas already has a complete generic
         // seated trouser-and-chair assembly. Keep its geometry rather than
         // stacking additional chairs or leaving disembodied torsos.
@@ -106,7 +144,7 @@ impl Bank {
             i64::from(UNDER_LIP),
         );
         desks.push(approved);
-        for row in 0..NAMES.len() - 1 {
+        for row in 0..rows - 1 {
             let drawn = |pose| tile(&bodies, TORSO, pose, row);
             let working = drawn(0);
             let drink = drawn(3);
@@ -129,7 +167,7 @@ impl Bank {
                     .collect(),
             );
         }
-        let walkers = (0..NAMES.len())
+        let walkers = (0..rows)
             .map(|row| {
                 let mut cels: Vec<_> = (0..WALK_CELS)
                     .map(|col| tile(&feet, WALK, col, row))
@@ -140,6 +178,7 @@ impl Bank {
             })
             .collect();
         Ok(Self {
+            profiles,
             desks,
             walkers,
             empty,
@@ -147,12 +186,25 @@ impl Bank {
         })
     }
 
-    fn frames(&self, name: &str) -> (&[RgbaImage], &[RgbaImage]) {
-        let id = identity(name);
-        if id < NAMES.len() {
-            return (&self.desks[id], &self.walkers[id]);
-        }
-        let extra = id - NAMES.len();
+    fn frames(&self, appearance: impl Into<Look>) -> (&[RgbaImage], &[RgbaImage]) {
+        let extra = match appearance.into() {
+            Look::Guest(slot) => slot % GUEST_LOOKS,
+            Look::Event(slot) => GUEST_LOOKS + slot,
+            Look::Named(name) => {
+                let given = given_name(name);
+                let named = |n: &&str| given.eq_ignore_ascii_case(n);
+                if let Some(row) = self
+                    .profiles
+                    .iter()
+                    .position(named)
+                    .map(|i| NAMES.len() + i)
+                    .or_else(|| NAMES.iter().position(named))
+                {
+                    return (&self.desks[row], &self.walkers[row]);
+                }
+                wardrobe::extra(name)
+            }
+        };
         let base = wardrobe::base(extra);
         let frames = self.extras[extra].get_or_init(|| {
             (
@@ -202,8 +254,41 @@ pub(super) fn empty_station() -> Result<&'static RgbaImage> {
     Ok(&art()?.empty)
 }
 
+// Only the current pose of an overflow guest gets an extra woven colorway.
+// No all-poses atlas or permanent texture is allocated for these variants.
+pub(super) fn dress(
+    look: Look,
+    cel: &'static RgbaImage,
+    seated: bool,
+) -> Result<Cow<'static, RgbaImage>> {
+    let Look::Guest(n) = look else {
+        return Ok(Cow::Borrowed(cel));
+    };
+    let tier = n / GUEST_LOOKS;
+    if tier == 0 {
+        return Ok(Cow::Borrowed(cel));
+    }
+    let bank = art()?;
+    let (desks, walks) = bank.frames(look);
+    let row = wardrobe::base(n % GUEST_LOOKS);
+    let (cels, undyed) = if seated {
+        (desks, &bank.desks[row])
+    } else {
+        (walks, &bank.walkers[row])
+    };
+    let i = cels
+        .iter()
+        .position(|p| std::ptr::eq(p, cel))
+        .context("unregistered guest cel")?;
+    Ok(Cow::Owned(wardrobe::weave(cel, &undyed[i], tier - 1)))
+}
+
 /// Tick is elapsed milliseconds; names may include their regular office title.
-pub(super) fn station(name: &str, action: Action, tick: u64) -> Result<&'static RgbaImage> {
+pub(super) fn station(
+    name: impl Into<Look>,
+    action: Action,
+    tick: u64,
+) -> Result<&'static RgbaImage> {
     const KEY_MS: u64 = 250;
     const DRINK_MS: u64 = 1250;
     let cel = match action {
@@ -224,13 +309,16 @@ fn facing(direction: Direction) -> usize {
     }
 }
 
-pub(super) fn walker(name: &str, direction: Direction, tick: u64) -> Result<&'static RgbaImage> {
-    const STEP_MS: u64 = 180;
-    let i = [0, 1, 2, 1][(tick / STEP_MS % 4) as usize];
+pub(super) fn walker(
+    name: impl Into<Look>,
+    direction: Direction,
+    tick: u64,
+) -> Result<&'static RgbaImage> {
+    let i = [0, 1, 2, 1][(tick / pixtuoid_scene::pose::WALKING_FRAME_MS % 4) as usize];
     Ok(&art()?.frames(name).1[facing(direction) + i])
 }
 
-pub(super) fn standing(name: &str, direction: Direction) -> Result<&'static RgbaImage> {
+pub(super) fn standing(name: impl Into<Look>, direction: Direction) -> Result<&'static RgbaImage> {
     const AT_EASE: usize = 3;
     Ok(&art()?.frames(name).1[facing(direction) + AT_EASE])
 }
@@ -249,6 +337,139 @@ mod tests {
         "Maya",
         "Alison",
     ];
+
+    #[test]
+    fn punctuation_and_unrelated_surnames_do_not_claim_a_named_persons_portrait() {
+        let alex = station("Alex", Action::Working, 0).unwrap();
+        assert!(std::ptr::eq(
+            alex,
+            station("ALEX (ops)", Action::Working, 0).unwrap()
+        ));
+        for guest in ["Alex-archive", "Alex Jones", "Alex.2"] {
+            assert!(
+                !std::ptr::eq(alex, station(guest, Action::Working, 0).unwrap()),
+                "{guest}"
+            );
+        }
+        assert!(std::ptr::eq(
+            station("Tristan Pembroke", Action::Working, 0).unwrap(),
+            station("Tristan (Head of Research)", Action::Working, 0).unwrap()
+        ));
+    }
+
+    #[test]
+    fn every_possible_live_guest_and_reserved_performer_has_distinct_desk_and_walk_art() {
+        use std::{
+            collections::HashSet,
+            hash::{DefaultHasher, Hash, Hasher},
+        };
+        let size = crate::floating::illustrated::SIZE;
+        let desks: usize = crate::floating::offscreen::boot_capacities_for_window(size.0, size.1)
+            .into_iter()
+            .sum();
+        eprintln!(
+            "illustrated building capacity: {desks} guests; {} distinct guest outfits",
+            GUEST_LOOKS * (1 + wardrobe::TREATMENTS)
+        );
+        let last_tier_end = desks.next_multiple_of(GUEST_LOOKS);
+        assert!(last_tier_end <= GUEST_LOOKS * (1 + wardrobe::TREATMENTS));
+        let mut desk_hashes = HashSet::new();
+        let mut walk_hashes = HashSet::new();
+        let fingerprint = |image: &RgbaImage| {
+            let mut hasher = DefaultHasher::new();
+            image.as_raw().hash(&mut hasher);
+            hasher.finish()
+        };
+        let named: HashSet<_> = NAMES
+            .into_iter()
+            .chain(crate::runtime::RECURRING_AGENT_NAMES)
+            .filter_map(canonical)
+            .map(Look::Named)
+            .collect();
+        for look in named
+            .into_iter()
+            .chain((0..last_tier_end).map(Look::Guest))
+            .chain((0..=EVENT_ONLOOKERS).map(Look::Event))
+        {
+            let d = station(look, Action::Working, 0).unwrap();
+            let w = walker(look, Direction::Right, 0).unwrap();
+            assert!(
+                desk_hashes.insert(fingerprint(&dress(look, d, true).unwrap())),
+                "duplicate desk {look:?}"
+            );
+            assert!(
+                walk_hashes.insert(fingerprint(&dress(look, w, false).unwrap())),
+                "duplicate walk {look:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn commissioned_residents_have_their_own_art_not_the_guest_wardrobe_base() {
+        let bank = art().unwrap();
+        for name in ["Alison", "Tom", "Amy", "Jess"]
+            .into_iter()
+            .chain(crate::runtime::RECURRING_AGENT_NAMES.into_iter().skip(3))
+        {
+            let i = bank
+                .profiles
+                .iter()
+                .position(|&n| n == name)
+                .expect("missing commissioned profile");
+            let base = NAMES
+                .iter()
+                .position(|n| *n == name)
+                .unwrap_or_else(|| wardrobe::base(wardrobe::extra(name)));
+            let (desks, walks) = bank.frames(name);
+            assert!(
+                desks != bank.desks[base],
+                "{name}'s old desk art still in use"
+            );
+            assert!(
+                walks != bank.walkers[base],
+                "{name}'s old walk cycle still in use"
+            );
+            assert!(std::ptr::eq(desks, bank.desks[NAMES.len() + i].as_slice()));
+            assert!(std::ptr::eq(
+                walks,
+                bank.walkers[NAMES.len() + i].as_slice()
+            ));
+            let (titled_desks, titled_walks) = bank.frames(format!("{name} (Director)").as_str());
+            assert!(std::ptr::eq(desks, titled_desks));
+            assert!(std::ptr::eq(walks, titled_walks));
+        }
+        for name in ["Vivian", "Tristan", "Maya", "Alex"] {
+            let (desks, walks) = bank.frames(name);
+            let row = NAMES.iter().position(|n| *n == name).unwrap();
+            assert_eq!(desks, &bank.desks[row]);
+            assert_eq!(walks, &bank.walkers[row]);
+        }
+        if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+            for name in bank
+                .profiles
+                .iter()
+                .copied()
+                .chain(["Vivian", "Tristan", "Maya", "Alex"])
+            {
+                let (desks, walks) = bank.frames(name);
+                let mut sheet = RgbaImage::new(DESK.0 * 4, DESK.1 + WALK.1 * 2);
+                for (col, pose) in [0, 3, 6, 4].into_iter().enumerate() {
+                    imageops::replace(&mut sheet, &desks[pose], i64::from(DESK.0) * col as i64, 0);
+                }
+                for (i, cel) in walks.iter().take(WALK_CELS).enumerate() {
+                    imageops::replace(
+                        &mut sheet,
+                        cel,
+                        i64::from(DESK.0) * (i % 4) as i64,
+                        i64::from(DESK.1 + WALK.1 * (i / 4) as u32),
+                    );
+                }
+                sheet
+                    .save(std::path::Path::new(&dir).join(format!("cast-{name}.png")))
+                    .unwrap();
+            }
+        }
+    }
 
     #[test]
     fn recurring_and_guest_wardrobes_survive_both_views_without_touching_the_desk() {
@@ -279,10 +500,12 @@ mod tests {
                 station(label, Action::Resting, 99).unwrap()
             ));
         }
-        let palm = |n| standing(n, Direction::Right).unwrap().get_pixel(38, 70);
+        // This unlisted guest uses the original olive-jacket row, whose palm is at (38, 70).
+        let guest = "External visitor";
+        let original = &art().unwrap().walkers[wardrobe::base(wardrobe::extra(guest))][3];
         assert_eq!(
-            palm("Grace"),
-            palm("Alison"),
+            standing(guest, Direction::Right).unwrap().get_pixel(38, 70),
+            original.get_pixel(38, 70),
             "jacket dye leaked onto the hand"
         );
     }
@@ -291,7 +514,10 @@ mod tests {
     fn named_cast_have_distinct_registered_illustrations_in_each_view() {
         let mut desks = Vec::new();
         let mut people = Vec::new();
-        for name in CAST {
+        for name in CAST
+            .into_iter()
+            .chain(PROFILE_ROWS.lines().filter(|n| !NAMES.contains(n)))
+        {
             let desk = station(name, Action::Working, 0).unwrap();
             let person = walker(name, Direction::Right, 0).unwrap();
             assert_eq!(desk.dimensions(), (100, 96));
@@ -343,7 +569,7 @@ mod tests {
 
     #[test]
     fn desk_actions_differ_and_the_keyboard_does_not_move_the_head_or_furniture() {
-        for name in CAST {
+        for name in CAST.into_iter().chain(PROFILE_ROWS.lines()) {
             let typing = station(name, Action::Working, 0).unwrap();
             let strike = station(name, Action::Working, 250).unwrap();
             let rest = station(name, Action::Resting, 0).unwrap();
@@ -366,9 +592,14 @@ mod tests {
 
     #[test]
     fn walking_uses_articulated_steps_and_real_front_and_back_cels() {
-        for name in CAST {
+        for name in CAST.into_iter().chain(PROFILE_ROWS.lines()) {
             let front = walker(name, Direction::Right, 0).unwrap();
-            let pass = walker(name, Direction::Right, 180).unwrap();
+            let pass = walker(
+                name,
+                Direction::Right,
+                pixtuoid_scene::pose::WALKING_FRAME_MS,
+            )
+            .unwrap();
             let back = walker(name, Direction::UpRight, 0).unwrap();
             assert_ne!(front, pass);
             assert_ne!(front, back);

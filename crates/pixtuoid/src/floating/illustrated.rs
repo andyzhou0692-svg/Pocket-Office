@@ -6,6 +6,7 @@ use crate::aa_text;
 use anyhow::{anyhow, ensure, Result};
 use image::{imageops, Rgb, RgbImage, RgbaImage};
 use pixtuoid_scene::floor::DisplayFloorRole;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 #[path = "illustrated_blit.rs"]
@@ -62,7 +63,7 @@ fn paint_text(bg: &mut RgbImage, line: &str, x: i32, y: i32, font: f32, rgb: [u8
 }
 
 struct Layer<'a> {
-    art: &'a RgbaImage,
+    art: Cow<'a, RgbaImage>,
     x: i32,
     y: i32,
     w: u32,
@@ -216,9 +217,13 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             .and_then(|a| seated(room, a).map(|pose| (a, pose)));
         let art = if let Some((a, pose)) = occupied {
             badges.push((a, slot.feet().x, slot.top));
-            cast::station(title(&a.label), pose, tick.wrapping_add(a.id.raw() % 4096))?
+            cast::dress(
+                a.look,
+                cast::station(a.look, pose, tick.wrapping_add(a.id.raw() % 4096))?,
+                true,
+            )?
         } else {
-            cast::empty_station()?
+            Cow::Borrowed(cast::empty_station()?)
         };
         layers.push(Layer {
             art,
@@ -245,9 +250,9 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             (false, false) => Direction::Right,
         };
         let art = if matches!(a.action, Action::Walk { .. }) {
-            cast::walker(title(&a.label), facing, clock)?
+            cast::walker(a.look, facing, clock)?
         } else {
-            cast::standing(title(&a.label), facing)?
+            cast::standing(a.look, facing)?
         };
         // At the same depth a standing adult is about 1.4× the height from a
         // seated coworker's crown to shoes. Register the ankle, not the crop.
@@ -255,7 +260,7 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
         const FOOT: i32 = 154;
         let y = a.at.y - FOOT;
         layers.push(Layer {
-            art,
+            art: cast::dress(a.look, art, false)?,
             x: a.at.x - WALK_SIZE.0 as i32 / 2,
             y,
             w: WALK_SIZE.0,
@@ -268,7 +273,7 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
     for p in &frame.pets {
         let art = companion(p.kind, if p.moving { tick } else { 0 }, p.left)?;
         layers.push(Layer {
-            art,
+            art: Cow::Borrowed(art),
             x: p.at.x - art.width() as i32 / 2,
             y: p.at.y - art.height() as i32,
             w: art.width(),
@@ -488,6 +493,7 @@ mod tests {
                 };
                 Actor {
                     id: AgentId::from_parts("fixture", name),
+                    look: cast::Look::from(*name),
                     label: name.to_string(),
                     desk: i,
                     action,
@@ -507,8 +513,8 @@ mod tests {
             pages: 1,
             actors,
             pets: vec![StagePet {
-                kind: StagePetKind::Cat,
-                name: "Mochi".into(),
+                kind: StagePetKind::resident(room).0,
+                name: StagePetKind::resident(room).1.default_name().into(),
                 moving: false,
                 left: false,
                 at: Pt { x: 784, y: 480 },

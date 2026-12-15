@@ -1,5 +1,6 @@
 //! One view over the ordinary reducer and its existing ambient cast. A page has
 //! its own engine session because local desk zero on another page is another chair.
+use super::illustrated_cast::Look;
 use super::illustrated_room::{Pt, Room};
 use crate::runtime::VisualCoworkers;
 use pixtuoid_core::sprite::format::Pack;
@@ -10,11 +11,13 @@ use pixtuoid_scene::floor::{
     DisplayFloorRole, FloorMeta, FloorSession,
 };
 use pixtuoid_scene::motion::{MotionState, WanderKind, WanderPhase};
-use pixtuoid_scene::pet::{select_pet_for_floor, Pet, PetKind};
+use pixtuoid_scene::pet::{Pet, PetKind};
 use pixtuoid_scene::{pose::Pose, theme::Theme};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
+mod desk_chat;
+mod looks;
 mod movement;
 #[cfg(test)]
 mod tests;
@@ -42,6 +45,7 @@ pub(super) enum Action {
 
 pub(super) struct Actor {
     pub id: AgentId,
+    pub look: Look,
     pub label: String,
     pub desk: usize,
     pub at: Pt,
@@ -56,6 +60,14 @@ pub(super) enum StagePetKind {
     Cat,
     Dog,
     Lobster,
+}
+impl StagePetKind {
+    pub(super) fn resident(room: Room) -> (Self, PetKind) {
+        match room {
+            Room::Vivian => (Self::Cat, PetKind::Cat),
+            Room::Trading | Room::Standard => (Self::Dog, PetKind::Dog),
+        }
+    }
 }
 pub(super) struct StagePet {
     pub kind: StagePetKind,
@@ -117,10 +129,34 @@ impl Nav {
 #[derive(Default)]
 struct PageEngine {
     sim: FloorSession,
+    desk_chat: desk_chat::DeskChat,
     routes: HashMap<AgentId, movement::Leg>,
     // Preserve each visitor's position from walk-out through return; a new arrival
     // must not push a speaker sideways in the middle of a line.
     visits: HashMap<AgentId, (Pt, Pt)>,
+}
+
+impl PageEngine {
+    fn arrived_at_venue(&self, a: &Actor) -> Option<Pt> {
+        let &(place, spot) = self.visits.get(&a.id)?;
+        (a.at == spot && matches!(a.action, Action::Stand | Action::Coffee)).then_some(place)
+    }
+
+    fn retain_conversations_in_earshot(&self, actors: &mut [Actor]) {
+        // The source simulation runs on a smaller floor. Its venue turn may begin
+        // while one of the illustrated guests is still walking to that meeting.
+        for i in 0..actors.len() {
+            if actors[i].speech.is_some()
+                && !self.arrived_at_venue(&actors[i]).is_some_and(|here| {
+                    actors
+                        .iter()
+                        .any(|a| a.id != actors[i].id && self.arrived_at_venue(a) == Some(here))
+                })
+            {
+                actors[i].speech = None;
+            }
+        }
+    }
 }
 
 fn destination(room: Room, motion: &MotionState) -> Option<Pt> {
@@ -183,6 +219,7 @@ fn visiting_spot(room: Room, base: Pt, occupied: &HashMap<AgentId, (Pt, Pt)>) ->
 
 pub(super) struct Stage {
     cast: VisualCoworkers,
+    looks: looks::Looks,
     opened_at: Option<SystemTime>,
     pack: Pack,
     pets: Vec<Pet>,
@@ -195,6 +232,7 @@ impl Stage {
     pub(super) fn new(names: BTreeMap<String, String>, pets: Vec<Pet>, pack: Pack) -> Self {
         Self {
             cast: VisualCoworkers::new(names),
+            looks: Default::default(),
             opened_at: None,
             pack,
             pets,
@@ -252,7 +290,10 @@ impl Stage {
         let executive = full
             .agents
             .values()
-            .filter(|s| s.parent_id.is_none() && is_vivian(&s.label))
+            .filter(|s| {
+                s.parent_id.is_none()
+                    && super::illustrated_cast::canonical(&s.label) == Some("Vivian")
+            })
             .max_by_key(|s| {
                 (
                     raw.is_live_generation(s.agent_id, s.created_at),
@@ -321,6 +362,19 @@ impl Stage {
                 );
             }
         }
+        self.looks.observe(
+            pages.iter().flat_map(|(&key, p)| {
+                p.4.agents.values().map(move |s| {
+                    (
+                        key,
+                        s.agent_id,
+                        s.label.as_ref(),
+                        raw.is_live_generation(s.agent_id, s.created_at),
+                    )
+                })
+            }),
+            executive,
+        );
         self.views = pages.iter().map(|(&key, p)| (key, p.0)).collect();
         if !pages.contains_key(&self.current) {
             // A collapsed overflow's desks return to the preceding room on
@@ -336,7 +390,7 @@ impl Stage {
         let (floor, role, page, count, scene) = &pages[&self.current];
         let room = room(*role);
         let meta = FloorMeta::for_display_floor(*floor, ops);
-        let pets = self.pets_on_floor(room, &full, meta, *floor, *page, now);
+        let pets = self.pets_on_floor(room, &full, *floor, *page, now);
         let engine = self.engines.entry(self.current).or_default();
         engine.routes.retain(|id, _| scene.agents.contains_key(id));
         // Camera-independent simulation viewport with enough ordinary office
@@ -414,10 +468,10 @@ impl Stage {
                         from,
                         to,
                         t_x1000,
+                        now,
                     )
                 } else {
-                    engine.routes.remove(&id);
-                    match pose {
+                    let destination = match pose {
                         Some(Pose::AtWaypoint { kind, .. }) => (
                             venue_spot.unwrap_or_else(|| movement::landmark(room, kind)),
                             if kind == pixtuoid_scene::layout::WaypointKind::Pantry {
@@ -443,10 +497,15 @@ impl Stage {
                             (movement::chair_approach(home), Action::Stand)
                         }
                         _ => (home, Action::Sit),
-                    }
+                    };
+                    movement::settle(&mut engine.routes, id, room, destination, now)
                 };
                 actors.push(Actor {
                     id,
+                    look: self
+                        .looks
+                        .get(id)
+                        .unwrap_or_else(|| Look::from(slot.label.as_ref())),
                     label: slot.label.to_string(),
                     desk,
                     at,
@@ -457,6 +516,8 @@ impl Stage {
                 });
             }
         }
+        engine.retain_conversations_in_earshot(&mut actors);
+        engine.desk_chat.update(&mut actors, room, now, theme);
         actors.sort_by_key(|a| (a.at.y, a.id));
         StageFrame {
             role: *role,
@@ -478,16 +539,13 @@ impl Stage {
         &self,
         room: Room,
         full: &SceneState,
-        meta: FloorMeta,
         floor: usize,
         page: usize,
         now: SystemTime,
     ) -> Vec<StagePet> {
         let mut result = Vec::new();
-        if page != 0 {
-            return result;
-        }
-        if let Some(pet) = select_pet_for_floor(meta.floor_seed, &self.pets) {
+        let (kind, species) = StagePetKind::resident(room);
+        if let Some(pet) = self.pets.iter().find(|p| p.kind == species) {
             let marks = room.landmarks();
             let elapsed = now
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -495,10 +553,7 @@ impl Stage {
             let (at, moving, left) =
                 movement::companion(room, marks.meeting, marks.printer, elapsed);
             result.push(StagePet {
-                kind: match pet.kind {
-                    PetKind::Cat => StagePetKind::Cat,
-                    PetKind::Dog => StagePetKind::Dog,
-                },
+                kind,
                 name: pet.name.clone(),
                 at,
                 moving,
@@ -508,7 +563,7 @@ impl Stage {
         if let Some(presence) = full
             .daemons()
             .get(pixtuoid_core::source::openclaw::SOURCE_NAME)
-            .filter(|p| floor == 0 && p.display_state() != DaemonState::Down)
+            .filter(|p| floor == 0 && page == 0 && p.display_state() != DaemonState::Down)
         {
             let marks = room.landmarks();
             let elapsed = now.duration_since(presence.entered_at).unwrap_or_default();

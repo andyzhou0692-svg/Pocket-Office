@@ -30,12 +30,23 @@ Keep the saved windowed rectangle for when the user leaves fullscreen.
 Its compact companion (`popup` or **O**) shares the event loop and source runtime;
 switching does not restart tracking, clear the pin, or reset the timer.
 The vertical elevator moves between floors, and horizontal paging is limited
-to the selected floor. Ambient speech comes from the shared floor simulation.
+to the selected floor. Venue speech comes from the shared floor simulation;
+in 200West, `illustrated_stage/desk_chat.rs` fills quiet stretches with occasional
+two-turn exchanges between adjacent idle desks. It writes only to the drawn
+actors, and yields to venue speech, live activity, or a coworker walking away.
 The desktop inspector reuses the agent tree and the local Skills/Chats browser.
 Stage paginates quiet desks
 after seven idle coworkers on a page, keeping working, waiting and departing
 coworkers at their assigned seats. This is a presentation rule, not a reducer cap.
 Residents start at their stations; genuine arrivals walk through the door.
+The illustrated cast assigns one named portrait to one matching session; duplicate
+and custom names share no outfit with another current session on any page.
+Keep these leases per stage and the extra fabric colors on visible cels only.
+The trading-floor performers have their own reserved costumes.
+Illustrated walking is paced in room pixels, not terminal cells. The current
+leg continues at a stroll until the actor visibly reaches the destination,
+even if the underlying simulation is already there. Exits still finish
+within the reducer's existing departure window.
 The illustrated trading and executive rooms use ordinary office walk destinations
 for breaks because the terminal prototypes for those floors have no waypoints.
 
