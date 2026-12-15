@@ -27,7 +27,7 @@ The regular office starts fullscreen. On macOS it is a regular application
 Use macOS same-desktop fullscreen for the default office. Asking AppKit for
 a new fullscreen Space can leave the office on a different desktop at launch.
 Keep the saved windowed rectangle for when the user leaves fullscreen.
-Its compact companion (`popup` or **O**) shares the event loop and source runtime;
+Its compact companion (**O** or the office’s popup button) shares the event loop and source runtime;
 switching does not restart tracking, clear the pin, or reset the timer.
 The vertical elevator moves between floors, and horizontal paging is limited
 to the selected floor. Venue speech comes from the shared floor simulation.

@@ -5,7 +5,7 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pixtuoid::cli::{Cmd, LogLevel, PublicTheme, SourceArgs};
+use pixtuoid::cli::{Cmd, LogLevel, PopupAction, PublicTheme, SourceArgs};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -17,6 +17,10 @@ enum Destination {
 
 fn destination(cmd: &Cmd, level: LogLevel) -> Destination {
     match cmd {
+        // The opt-in hook must not log, even when verbosity is requested.
+        Cmd::Popup {
+            action: PopupAction::CodexEvent,
+        } => Destination::Silent,
         // The shared watcher can warn about other sessions. An inherited log env
         // or the floating alias must not expose their filenames in a one-chat view.
         Cmd::Waterfront { .. }
@@ -36,10 +40,6 @@ fn destination(cmd: &Cmd, level: LogLevel) -> Destination {
             _ => Destination::Silent,
         },
         Cmd::Floating { .. }
-        | Cmd::Popup {
-            action: None,
-            codex_event: false,
-        }
         | Cmd::Run {
             headless: false, ..
         } => Destination::File,
@@ -219,6 +219,23 @@ impl std::io::Write for MutexFileWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_companion_hook_stays_silent_even_with_explicit_tracing() {
+        use clap::Parser;
+        use pixtuoid::cli::Cli;
+
+        let (level, cmd) = Cli::try_parse_from([
+            "pocket-office",
+            "--log-level",
+            "trace",
+            "popup",
+            "--codex-event",
+        ])
+        .unwrap()
+        .cmd_or_default();
+        assert_eq!(destination(&cmd, level), Destination::Silent);
+    }
 
     #[test]
     fn waterfront_trace_is_explicit_and_never_uses_the_regular_office_log() {

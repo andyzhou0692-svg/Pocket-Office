@@ -98,12 +98,10 @@ pub enum Cmd {
         #[arg(long)]
         status: bool,
     },
-    /// Open Vivian's compact companion; press O to switch to the full office.
+    /// Manage Vivian's approval notifications. To open her popup, press O in the illustrated office.
     Popup {
         #[command(subcommand)]
-        action: Option<PopupAction>,
-        #[arg(long, hide = true)]
-        codex_event: bool,
+        action: PopupAction,
     },
     /// Validate a custom sprite pack directory.
     ValidatePack {
@@ -177,6 +175,9 @@ pub enum Cmd {
 
 #[derive(Debug, Subcommand)]
 pub enum PopupAction {
+    // Existing Codex observer registrations pass this exact flag.
+    #[command(hide = true, long_flag = "codex-event")]
+    CodexEvent,
     /// Opt in to the separate, read-only Codex approval observer.
     ConnectCodex,
     /// Remove only the popup's opt-in Codex observer.
@@ -245,13 +246,25 @@ impl Cli {
 mod companion_command_tests {
     use super::*;
     #[test]
-    fn popup_is_an_explicit_small_window_not_the_startup_default() {
-        let popup = Cli::try_parse_from(["pocket-office", "popup"]);
-        assert!(popup.is_ok(), "popup must be a shipped command: {popup:?}");
+    fn popup_requires_an_observer_action_and_never_cold_starts_the_window() {
+        let err = Cli::try_parse_from(["pocket-office", "popup"]).unwrap_err();
+        assert_ne!(err.exit_code(), 0);
         let (_, default) = Cli::try_parse_from(["pocket-office"])
             .unwrap()
             .cmd_or_default();
         assert!(matches!(default, Cmd::Floating { .. }));
+    }
+
+    #[test]
+    fn popup_observer_commands_and_installed_hook_still_parse() {
+        for action in ["connect-codex", "disconnect-codex", "--codex-event"] {
+            Cli::try_parse_from(["pocket-office", "popup", action]).unwrap();
+        }
+        let help = Cli::try_parse_from(["pocket-office", "popup", "--help"]).unwrap_err();
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        let help = help.to_string();
+        assert!(help.contains("connect-codex") && help.contains("disconnect-codex"));
+        assert!(!help.contains("--codex-event"));
     }
 }
 

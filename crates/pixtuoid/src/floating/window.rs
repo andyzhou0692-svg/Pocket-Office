@@ -279,10 +279,6 @@ impl FloatingApp {
         }
     }
 
-    pub(super) fn start_in_popup(&mut self, popup: bool) {
-        self.popup_active = popup;
-    }
-
     pub(super) fn finish(self) -> anyhow::Result<()> {
         self.startup_error.map_or(Ok(()), Err)
     }
@@ -955,7 +951,7 @@ mod elevator_tests {
     }
 
     #[test]
-    fn cold_popup_and_office_round_trips_use_the_last_real_office_presentation() {
+    fn popup_round_trips_use_the_last_real_office_presentation() {
         let startup = FloatingConfig {
             width: 350,
             height: 250,
@@ -963,7 +959,6 @@ mod elevator_tests {
             y: Some(6),
             opacity: 0.9,
         };
-        // A cold popup has no office window to observe before Office is clicked.
         let mut state = OfficePresentation::new(startup, true);
         assert!(state.fullscreen.is_some());
         assert_eq!(state.windowed, startup);

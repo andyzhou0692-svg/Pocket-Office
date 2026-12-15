@@ -33,13 +33,11 @@ use winit::event_loop::EventLoop;
 use winit::platform::macos::ActivationPolicy;
 
 #[cfg(target_os = "macos")]
-fn mac_launch_policy(custom: bool, popup: bool) -> (ActivationPolicy, bool) {
-    // The cold popup can become the regular office in the SAME process. Keep that
-    // process switchable, but only bring it to the front on a direct office launch.
+fn mac_launch_policy(custom: bool) -> (ActivationPolicy, bool) {
     if custom {
         (ActivationPolicy::Accessory, false)
     } else {
-        (ActivationPolicy::Regular, !popup)
+        (ActivationPolicy::Regular, true)
     }
 }
 
@@ -75,20 +73,6 @@ pub fn run(mut cfg: RunConfig) -> Result<()> {
         View::Office {
             pack: Box::new(pack),
             custom,
-            popup: false,
-        },
-    )
-}
-
-/// The compact and full office share one event loop, reducer and hook socket.
-pub fn run_popup(cfg: RunConfig) -> Result<()> {
-    let pack = pixtuoid_scene::embedded_pack::load_sprite_pack(None)?;
-    run_with_view(
-        cfg,
-        View::Office {
-            pack: Box::new(pack),
-            custom: false,
-            popup: true,
         },
     )
 }
@@ -105,7 +89,6 @@ enum View {
     Office {
         pack: Box<pixtuoid_core::sprite::format::Pack>,
         custom: bool,
-        popup: bool,
     },
     OriginalArt {
         session: Option<String>,
@@ -242,7 +225,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         });
     }
 
-    let (pack, custom, popup) = match view {
+    let (pack, custom) = match view {
         View::OriginalArt { session, root } => {
             return waterfront::show_regular_office(
                 scene_rx,
@@ -251,17 +234,13 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
                 root,
             );
         }
-        View::Office {
-            pack,
-            custom,
-            popup,
-        } => (*pack, custom, popup),
+        View::Office { pack, custom } => (*pack, custom),
     };
     let mut builder = EventLoop::<FloatingEvent>::with_user_event();
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::EventLoopBuilderExtMacOS;
-        let (policy, activate) = mac_launch_policy(custom, popup);
+        let (policy, activate) = mac_launch_policy(custom);
         builder
             .with_activation_policy(policy)
             .with_activate_ignoring_other_apps(activate);
@@ -293,7 +272,6 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         floor_caps,
         first_run,
     );
-    app.start_in_popup(popup);
     event_loop
         .run_app(&mut app)
         .context("running the floating window event loop")?;
@@ -307,18 +285,11 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn mac_desktop_is_switchable_even_when_launched_through_the_quiet_popup() {
+    fn mac_desktop_opens_in_front_and_custom_packs_remain_accessories() {
         use super::{mac_launch_policy, ActivationPolicy};
+        assert_eq!(mac_launch_policy(false), (ActivationPolicy::Regular, true));
         assert_eq!(
-            mac_launch_policy(false, false),
-            (ActivationPolicy::Regular, true)
-        );
-        assert_eq!(
-            mac_launch_policy(false, true),
-            (ActivationPolicy::Regular, false)
-        );
-        assert_eq!(
-            mac_launch_policy(true, false),
+            mac_launch_policy(true),
             (ActivationPolicy::Accessory, false)
         );
     }

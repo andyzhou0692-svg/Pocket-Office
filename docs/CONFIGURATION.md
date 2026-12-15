@@ -132,9 +132,8 @@ agent tree. **s** opens Skills and **Shift+S** opens Chats in the local dashboar
 **Esc** backs out of a panel. Chat history and ambient dialogue are
 separate: opening the browser does not make the coworkers speak.
 
-**O** switches between the office and the compact Vivian companion. To start
-directly in the companion use `pocket-office popup`; if the office is already
-open, switch from inside that window. Both views share the office runtime.
+From the illustrated office, press **O** or click **O popup** in the bottom bar
+to open Vivian’s compact companion. Press **O** to return to the same office.
 The companion keeps its pin and focus timer when switching, and only reports
 approval requests; it cannot grant them. The optional Codex approval observer
 requires explicit setup and is never installed by switching views.
