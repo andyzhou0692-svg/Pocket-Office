@@ -10,6 +10,7 @@ mod illustrated_inspector;
 mod illustrated_room;
 mod illustrated_stage;
 pub mod offscreen;
+mod tracking;
 mod waterfront;
 mod waterfront_art;
 mod waterfront_session;
@@ -212,6 +213,9 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
     }
     // Held until `run` returns — dropping the handles would drop the source tasks.
     let _source_handles = manager.spawn_with_health(tx, health_tx);
+    let configured = connected.snapshot();
+    let (coverage_tx, coverage_rx) =
+        watch::channel(tracking::Coverage::for_sources(&configured, &[]));
 
     // Source deaths have no footer in floating — log them (the office partially
     // freezes). Deduped by count exactly like headless_loop's consumer of the
@@ -224,6 +228,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
             let mut deaths_seen = 0usize;
             while health_rx.changed().await.is_ok() {
                 let deaths = health_rx.borrow_and_update().clone();
+                coverage_tx.send_replace(tracking::Coverage::for_sources(&configured, &deaths));
                 for death in unseen_deaths(&deaths, &mut deaths_seen) {
                     tracing::warn!("pixtuoid floating: source exited: {death:?}");
                 }
@@ -277,6 +282,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         scene_rx,
         floor_caps,
         first_run,
+        coverage_rx,
     );
     event_loop
         .run_app(&mut app)

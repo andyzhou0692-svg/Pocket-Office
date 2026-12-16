@@ -49,6 +49,7 @@ pub(crate) struct FloatingApp {
     surface_blit: super::illustrated::blit::SurfaceBlit,
     draw_started: Instant,
     first_run: bool,
+    coverage: super::tracking::CoverageFeed,
     epoch: Instant,
     title: String,
     office: OfficePresentation,
@@ -230,7 +231,7 @@ impl Elevator {
 
 impl FloatingApp {
     #[allow(clippy::too_many_arguments)] // flat construction inputs; bundling adds no clarity
-    pub(crate) fn new(
+    pub(super) fn new(
         cfg: FloatingConfig,
         custom: bool,
         theme: &'static Theme,
@@ -241,6 +242,7 @@ impl FloatingApp {
         scene_rx: watch::Receiver<Arc<SceneState>>,
         floor_caps: Arc<[AtomicUsize; MAX_FLOORS]>,
         first_run: bool,
+        coverage: super::tracking::CoverageFeed,
     ) -> Self {
         Self {
             companion: None,
@@ -258,6 +260,7 @@ impl FloatingApp {
             surface_blit: Default::default(),
             draw_started: Instant::now(),
             first_run,
+            coverage,
             epoch: Instant::now(),
             title: String::new(),
             office: OfficePresentation::new(cfg, !custom),
@@ -288,6 +291,8 @@ impl FloatingApp {
         if self.companion.is_none() {
             self.companion = Some(super::companion::create(
                 self.config_path.with_file_name("companion-pin.txt"),
+                self.scene_rx.clone(),
+                self.coverage.clone(),
             )?);
         }
         if let Some(popup) = self.companion.as_mut() {

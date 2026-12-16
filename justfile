@@ -189,14 +189,15 @@ msrv:
     # gate links them fresh. (RUSTFLAGS env overrides target.*.rustflags wholesale.)
     RUSTFLAGS="" rustup run "$msrv" cargo check --workspace
 
-# SemVer-check the published libraries against their crates.io baselines. CI-only
-# in practice: needs network to fetch the baseline crates. Scoped to pixtuoid-core
-# (the headless lib) + pixtuoid-scene (the published engine crate); the binary
-# crates' libs aren't public API.
+# These package names are also published by upstream. Keep the last registry
+# baseline this fork adopted; check fork changes against the actual Git base.
+semver_libs := '--package pixtuoid-core --package pixtuoid-scene'
+
 [group('rust')]
-[doc('SemVer-check pixtuoid-core + pixtuoid-scene against their crates.io baselines (CI-only)')]
-semver:
-    cargo semver-checks --package pixtuoid-core --package pixtuoid-scene
+[doc('Check both library APIs against the pinned registry release and a fork revision')]
+semver fork_base='HEAD^1':
+    cargo semver-checks {{ semver_libs }} --baseline-version 0.23.0
+    cargo semver-checks {{ semver_libs }} --baseline-rev {{ quote(fork_base) }}
 
 # Coverage + JUnit XML in one run — the exact command ci.yml's coverage job uses.
 # CI-only in practice: needs cargo-llvm-cov + cargo-nextest + the `ci` nextest

@@ -1,5 +1,6 @@
 use super::super::approvals::Status;
 use super::super::scene::{companion, CompanionPose};
+use super::activity::Activity;
 use super::model::{Control, Model, Timer};
 use super::SIZE;
 use crate::aa_text;
@@ -13,6 +14,10 @@ const TEXT: u32 = 0xf1eee5;
 const MUTED: u32 = 0xb4c0c5;
 const GOLD: u32 = 0xe7c891;
 const ACCENT_BG: u32 = 0x34414b;
+// The right-hand column can show both groups without covering the pin or controls.
+const STATUS_COLUMN: Rect = Rect::new(155, 44, 240, 69);
+const ROSTER_DWELL: Duration = Duration::from_secs(4);
+const MAX_DISPLAY_CHARS: usize = 350;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
@@ -144,7 +149,11 @@ impl Canvas {
         });
     }
     fn fit(&self, s: &str, width: i32, size: f32) -> String {
-        let mut out: String = s.chars().filter(|c| !c.is_control()).take(350).collect();
+        let mut out: String = s
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_DISPLAY_CHARS)
+            .collect();
         if self.width(&out, size) <= width as f32 {
             return out;
         }
@@ -170,20 +179,63 @@ fn requests(s: &Status) -> usize {
         Status::Unavailable => 0,
     }
 }
-fn pose(m: &Model, s: &Status) -> CompanionPose {
-    if requests(s) > 0 {
+pub(super) fn detail_pages(activity: &Activity, status: &Status) -> usize {
+    activity.waiting.len() + requests(status)
+}
+
+pub(super) fn pose(activity: &Activity, s: &Status) -> CompanionPose {
+    if detail_pages(activity, s) > 0 {
         CompanionPose::HandRaised
+    } else if !activity.working.is_empty() {
+        CompanionPose::Working
+    } else if activity.tracking_unavailable {
+        // A disconnected feed is not evidence that everyone is idle.
+        CompanionPose::Coffee
     } else {
-        match m.timer {
-            Timer::Ready => CompanionPose::Nap,
-            Timer::Coffee => CompanionPose::Coffee,
-            Timer::Running { .. } => CompanionPose::Working,
-        }
+        CompanionPose::Nap
     }
 }
 
-pub(super) fn render(w: u32, h: u32, m: &Model, s: &Status, now: Duration) -> RgbImage {
-    frame(w, h, m, s, now, true)
+pub(super) fn roster_page(activity: &Activity, elapsed: Duration) -> u64 {
+    if activity.working.len() > 1 || activity.waiting.len() > 1 {
+        elapsed.as_secs() / ROSTER_DWELL.as_secs()
+    } else {
+        0
+    }
+}
+
+fn roster_line(c: &Canvas, label: &str, names: &[String], page: u64) -> String {
+    const FONT: f32 = 13.;
+    let mut line = format!("{label}: ");
+    for (i, name) in names.iter().enumerate() {
+        if i != 0 {
+            line.push_str(", ");
+        }
+        line.extend(name.chars().take(MAX_DISPLAY_CHARS));
+        if c.width(&line, FONT) > STATUS_COLUMN.w as f32 {
+            let i = (page % names.len() as u64) as usize;
+            let page_label = if names.len() > 1 {
+                format!("{label} ({}/{}): ", i + 1, names.len())
+            } else {
+                format!("{label}: ")
+            };
+            let mut row = page_label;
+            row.extend(names[i].chars().take(MAX_DISPLAY_CHARS));
+            return c.fit(&row, STATUS_COLUMN.w, FONT);
+        }
+    }
+    c.fit(&line, STATUS_COLUMN.w, FONT)
+}
+
+pub(super) fn render(
+    w: u32,
+    h: u32,
+    m: &Model,
+    s: &Status,
+    a: &Activity,
+    now: Duration,
+) -> RgbImage {
+    frame(w, h, m, s, a, now, true)
 }
 
 pub(in crate::floating) fn snapshot() -> RgbImage {
@@ -192,12 +244,21 @@ pub(in crate::floating) fn snapshot() -> RgbImage {
         SIZE.1,
         &Model::new(String::new()),
         &Status::Unavailable,
+        &Activity::default(),
         Duration::ZERO,
         false,
     )
 }
 
-fn frame(w: u32, h: u32, m: &Model, s: &Status, now: Duration, interactive: bool) -> RgbImage {
+fn frame(
+    w: u32,
+    h: u32,
+    m: &Model,
+    s: &Status,
+    a: &Activity,
+    now: Duration,
+    interactive: bool,
+) -> RgbImage {
     let mut c = Canvas {
         im: RgbImage::from_pixel(w, h, rgb(BG)),
         v: Viewport::new(w, h),
@@ -215,11 +276,12 @@ fn frame(w: u32, h: u32, m: &Model, s: &Status, now: Duration, interactive: bool
         c.button(OFFICE, "[O] Full office", false);
     }
     if m.details {
-        detail(&mut c, m, s);
+        detail(&mut c, m, s, a);
         return c.im;
     }
+    let live_pose = pose(a, s);
     let avatar = companion(
-        pose(m, s),
+        live_pose,
         (c.v.x(HERO.x + HERO.w) - c.v.x(HERO.x)).max(1) as u32,
         (c.v.y(HERO.y + HERO.h) - c.v.y(HERO.y)).max(1) as u32,
         now,
@@ -235,25 +297,51 @@ fn frame(w: u32, h: u32, m: &Model, s: &Status, now: Duration, interactive: bool
         i64::from(c.v.x(HERO.x)),
         i64::from(c.v.y(HERO.y)),
     );
-    let status = match (requests(s), m.timer) {
-        (n, _) if n > 0 => "Approval waiting",
-        (_, Timer::Coffee) => "Coffee break",
-        (_, Timer::Running { .. }) => "Focusing",
-        _ => "At your desk",
+    let title = match live_pose {
+        CompanionPose::HandRaised => "Needs you",
+        CompanionPose::Working => "Working now",
+        CompanionPose::Coffee => "Status unavailable",
+        CompanionPose::Nap => "Office idle",
     };
-    c.text(155, 44, "VIVIAN", 12., GOLD);
-    c.text(154, 59, status, 20., TEXT);
-    let summary = match s {
-        Status::Unavailable => "Claude status unavailable".to_owned(),
-        Status::Ready(q) if q.is_empty() => "No requests seen".to_owned(),
-        Status::Ready(q) => format!("{} pending in the feed", q.len()),
-    };
-    c.text(155, 87, &summary, 13., MUTED);
-    c.button(
-        DETAILS,
-        "[A] Approval details",
-        m.focus == Some(Control::Approvals),
-    );
+    let page = roster_page(a, now);
+    let left = STATUS_COLUMN.x;
+    c.text(left, STATUS_COLUMN.y, "VIVIAN", 12., GOLD);
+    c.text(left, 59, title, 20., TEXT);
+    let mut row = 82;
+    if !a.waiting.is_empty() {
+        c.text(
+            left,
+            row,
+            &roster_line(&c, "Waiting", &a.waiting, page),
+            13.,
+            GOLD,
+        );
+        row = 98;
+    } else if let Status::Ready(q) = s {
+        if let Some(first) = q.first() {
+            let info = if q.len() == 1 {
+                format!("Approval: {}", first.source)
+            } else {
+                format!("{} approval requests", q.len())
+            };
+            c.text(left, row, &info, 13., GOLD);
+            row = 98;
+        }
+    }
+    if !a.working.is_empty() {
+        c.text(
+            left,
+            row,
+            &roster_line(&c, "Working", &a.working, page),
+            13.,
+            MUTED,
+        );
+    } else if live_pose == CompanionPose::Nap {
+        c.text(left, row, "No active sessions", 13., MUTED);
+    } else if live_pose == CompanionPose::Coffee {
+        c.text(left, row, "Check: pocket-office sources", 13., MUTED);
+    }
+    c.button(DETAILS, "[A] Details", m.focus == Some(Control::Approvals));
     c.panel(
         PIN,
         PANEL,
@@ -328,7 +416,18 @@ fn frame(w: u32, h: u32, m: &Model, s: &Status, now: Duration, interactive: bool
     c.im
 }
 
-fn detail(c: &mut Canvas, m: &Model, s: &Status) {
+fn detail(c: &mut Canvas, m: &Model, s: &Status, a: &Activity) {
+    let pages = detail_pages(a, s);
+    let index = m.page.min(pages.saturating_sub(1));
+    if let Some(name) = a.waiting.get(index) {
+        c.text(15, 44, "WAITING FOR YOU", 13., GOLD);
+        let meta = format!("Live office  ·  {} of {pages}", index + 1);
+        c.text(15, 65, &meta, 14., MUTED);
+        c.text(15, 91, &c.fit(name, 377, 19.), 19., TEXT);
+        c.text(15, 125, "Open the agent’s session to respond.", 14., MUTED);
+        detail_controls(c, pages);
+        return;
+    }
     c.text(15, 44, "APPROVAL DETAILS", 13., GOLD);
     match s {
         Status::Unavailable => {
@@ -366,15 +465,14 @@ fn detail(c: &mut Canvas, m: &Model, s: &Status) {
             );
         }
         Status::Ready(q) => {
-            let index = m.page.min(q.len() - 1);
-            let r = &q[index];
-            let meta = format!("{}  ·  {} of {}", r.source, index + 1, q.len());
+            let r = &q[index - a.waiting.len()];
+            let meta = format!("{}  ·  {} of {pages}", r.source, index + 1);
             c.text(15, 65, &c.fit(&meta, 375, 14.), 14., MUTED);
             let mut rest: String = r
                 .title
                 .chars()
                 .filter(|c| !c.is_control())
-                .take(350)
+                .take(MAX_DISPLAY_CHARS)
                 .collect();
             for line in 0..3 {
                 if rest.is_empty() {
@@ -397,11 +495,15 @@ fn detail(c: &mut Canvas, m: &Model, s: &Status) {
                 rest = rest[cut..].trim_start().to_owned();
             }
             c.text(15, 156, "Respond in your agent, not here.", 13., GOLD);
-            if q.len() > 1 {
-                c.button(PREV, "‹ Prev", false);
-                c.button(NEXT, "Next ›", false);
-            }
         }
+    }
+    detail_controls(c, pages);
+}
+
+fn detail_controls(c: &mut Canvas, pages: usize) {
+    if pages > 1 {
+        c.button(PREV, "‹ Prev", false);
+        c.button(NEXT, "Next ›", false);
     }
     c.button(BACK, "[A] Back", true);
 }
@@ -410,11 +512,52 @@ fn detail(c: &mut Canvas, m: &Model, s: &Status) {
 mod tests {
     use super::*;
     #[test]
+    fn focus_timer_does_not_make_an_idle_office_look_busy() {
+        let mut model = Model::new(String::new());
+        let clear = Status::Ready(vec![]);
+        let portrait = |m: &Model| {
+            let im = render(
+                SIZE.0,
+                SIZE.1,
+                m,
+                &clear,
+                &Activity::default(),
+                Duration::ZERO,
+            );
+            imageops::crop_imm(
+                &im,
+                HERO.x as u32,
+                HERO.y as u32,
+                HERO.w as u32,
+                HERO.h as u32,
+            )
+            .to_image()
+        };
+        let idle = portrait(&model);
+        model.timer.press(Duration::ZERO);
+        assert!(
+            idle == portrait(&model),
+            "the timer must not wake an idle Vivian"
+        );
+        model.timer.check(super::super::model::FOCUS_TIME);
+        assert!(
+            idle == portrait(&model),
+            "the timer ending does not change office activity"
+        );
+    }
+    #[test]
     fn a_reopened_popup_draws_the_saved_pin_only_in_the_pin_row() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pin");
         let cold = Model::reopen(&path);
-        let before = render(SIZE.0, SIZE.1, &cold, &Status::Unavailable, Duration::ZERO);
+        let before = render(
+            SIZE.0,
+            SIZE.1,
+            &cold,
+            &Status::Unavailable,
+            &Activity::default(),
+            Duration::ZERO,
+        );
         let mut m = Model::new(String::new());
         m.start_edit();
         m.edit.as_mut().unwrap().insert("Bring the notebook");
@@ -424,6 +567,7 @@ mod tests {
             SIZE.1,
             &Model::reopen(&path),
             &Status::Unavailable,
+            &Activity::default(),
             Duration::ZERO,
         );
         let mut changed = 0;
@@ -437,28 +581,50 @@ mod tests {
     }
 
     #[test]
-    fn pending_focus_and_coffee_choose_distinct_poses_and_overlays() {
+    fn live_activity_precedes_the_timer_and_alerts_precede_work() {
         use crate::floating::companion::approvals::Request;
         let clear = Status::Ready(vec![]);
         let pending = Status::Ready(vec![Request {
             source: "Codex",
             title: "pocket-office · permission requested".into(),
         }]);
+        let quiet = Activity::default();
+        let active = Activity {
+            working: vec!["Amy".into(), "Vivian".into()],
+            ..Activity::default()
+        };
+        let mixed = Activity {
+            waiting: vec!["Alison".into()],
+            working: active.working.clone(),
+            ..Activity::default()
+        };
+        let offline = Activity {
+            tracking_unavailable: true,
+            ..Activity::default()
+        };
         let mut m = Model::new("Review the window before lunch".into());
-        let frame = |m: &Model, s: &Status| render(SIZE.0, SIZE.1, m, s, Duration::ZERO);
-        let idle = frame(&m, &clear);
-        m.timer.press(Duration::ZERO);
-        assert_eq!(pose(&m, &clear), CompanionPose::Working);
-        let focus = frame(&m, &clear);
-        assert_eq!(pose(&m, &pending), CompanionPose::HandRaised);
-        let waiting = frame(&m, &pending);
+        let frame =
+            |m: &Model, s: &Status, a: &Activity| render(SIZE.0, SIZE.1, m, s, a, Duration::ZERO);
+        assert_eq!(pose(&quiet, &clear), CompanionPose::Nap);
+        let idle = frame(&m, &clear, &quiet);
+        assert_eq!(pose(&active, &Status::Unavailable), CompanionPose::Working);
+        let working = frame(&m, &clear, &active);
+        assert_eq!(pose(&offline, &clear), CompanionPose::Coffee);
+        let disconnected = frame(&m, &clear, &offline);
+        assert_eq!(
+            pose(&mixed, &Status::Unavailable),
+            CompanionPose::HandRaised
+        );
+        assert_eq!(pose(&active, &pending), CompanionPose::HandRaised);
+        assert_eq!(pose(&offline, &pending), CompanionPose::HandRaised);
+        let waiting = frame(&m, &clear, &mixed);
+        assert_eq!(detail_pages(&mixed, &pending), 2);
         m.toggle_details();
-        let detail = frame(&m, &pending);
-        m.toggle_details();
-        m.timer.check(super::super::model::FOCUS_TIME);
-        assert_eq!(pose(&m, &clear), CompanionPose::Coffee);
-        let coffee = frame(&m, &clear);
-        let portraits = [&idle, &focus, &waiting, &coffee].map(|im| {
+        let detail = frame(&m, &pending, &mixed);
+        m.page = 1;
+        let request_detail = frame(&m, &pending, &mixed);
+        assert_ne!(request_detail, detail);
+        let portraits = [&idle, &working, &waiting, &disconnected].map(|im| {
             imageops::crop_imm(
                 im,
                 HERO.x as u32,
@@ -478,14 +644,78 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             for (name, im) in [
                 ("idle", idle),
-                ("focus", focus),
-                ("approval", waiting),
+                ("working", working),
+                ("waiting", waiting),
                 ("detail", detail),
-                ("coffee", coffee),
+                ("request_detail", request_detail),
+                ("unavailable", disconnected),
             ] {
                 im.save(dir.join(format!("{name}.png"))).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn names_fit_at_normal_size_and_every_worker_is_reachable() {
+        let make = |scale| Canvas {
+            im: RgbImage::new(SIZE.0 * scale, SIZE.1 * scale),
+            v: Viewport::new(SIZE.0 * scale, SIZE.1 * scale),
+        };
+        let short = vec!["Amy".into(), "Vivian".into()];
+        let long = vec!["A".repeat(80), "Tom".into(), "Jess".into()];
+        let a = Activity {
+            working: long.clone(),
+            ..Activity::default()
+        };
+        for scale in [1, 2] {
+            let c = make(scale);
+            assert_eq!(
+                roster_line(&c, "Working", &short, 0),
+                "Working: Amy, Vivian"
+            );
+            for (i, name) in long.iter().enumerate() {
+                let elapsed = ROSTER_DWELL * i as u32;
+                let line = roster_line(&c, "Working", &a.working, roster_page(&a, elapsed));
+                assert!(c.width(&line, 13.) <= STATUS_COLUMN.w as f32);
+                assert!(line.starts_with(&format!("Working ({}/3): ", i + 1)));
+                assert!(if i == 0 {
+                    line.ends_with('…')
+                } else {
+                    line.ends_with(name)
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn handing_off_work_changes_the_name_even_while_another_agent_needs_you() {
+        let model = Model::new(String::new());
+        let mut live = Activity {
+            waiting: vec!["Tom".into()],
+            working: vec!["Jess".into()],
+            ..Activity::default()
+        };
+        let draw = |activity: &Activity| {
+            render(
+                SIZE.0,
+                SIZE.1,
+                &model,
+                &Status::Unavailable,
+                activity,
+                Duration::ZERO,
+            )
+        };
+        let before = draw(&live);
+        live.working[0] = "Amy".into();
+        let after = draw(&live);
+        let mut changed = 0;
+        for (x, y, p) in before.enumerate_pixels() {
+            if p != after.get_pixel(x, y) {
+                assert!(STATUS_COLUMN.contains(f64::from(x), f64::from(y)));
+                changed += 1;
+            }
+        }
+        assert!(changed > 0);
     }
     #[test]
     fn hit_regions_follow_dpi_and_do_not_leak_through_the_detail_modal() {
