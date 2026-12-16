@@ -184,7 +184,7 @@ fn seated(room: Room, actor: &Actor) -> Option<Pose> {
     })
 }
 
-fn title(label: &str) -> &str {
+pub(super) fn title(label: &str) -> &str {
     label.split_once(" (").map_or(label, |(name, _)| name)
 }
 

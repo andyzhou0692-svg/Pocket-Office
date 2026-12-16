@@ -168,6 +168,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
 
     // --- the live pipeline (mirrors runtime::driver::run_async; build_source_set is the
     //     shared ONE source-construction site, reused not duplicated) ---
+    let tracking_enabled = !connected.is_empty();
     let connected = ConnectedSources::new(connected);
     let socket_path = socket.unwrap_or_else(ClaudeCodeSource::default_socket_path);
     let (presence_tx, presence_rx) = mpsc::unbounded_channel();
@@ -277,6 +278,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         scene_rx,
         floor_caps,
         first_run,
+        tracking_enabled,
     );
     event_loop
         .run_app(&mut app)

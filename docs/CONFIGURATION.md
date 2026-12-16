@@ -137,8 +137,11 @@ separate: opening the browser does not make the coworkers speak.
 
 From the illustrated office, press **O** or click **O popup** in the bottom bar
 to open Vivian’s compact companion. Press **O** to return to the same office.
-The companion keeps its pin and focus timer when switching, and only reports
-approval requests; it cannot grant them. The optional Codex approval observer
+The popup reads the same live session updates as the full office, across all floors.
+It names working agents and raises Vivian’s hand when someone needs your input.
+The pin and personal focus timer survive switching views; neither controls Vivian’s pose.
+Press **A** for details and respond in the agent’s own session; the popup cannot
+grant approvals. The optional Codex approval observer
 is never installed by switching views. To opt in, run
 `pocket-office popup connect-codex`; to remove it, run
 `pocket-office popup disconnect-codex`. These commands manage the observer;

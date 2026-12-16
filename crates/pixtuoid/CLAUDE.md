@@ -29,6 +29,10 @@ a new fullscreen Space can leave the office on a different desktop at launch.
 Keep the saved windowed rectangle for when the user leaves fullscreen.
 Its compact companion (**O** or the office’s popup button) shares the event loop and source runtime;
 switching does not restart tracking, clear the pin, or reset the timer.
+The popup observes the latest unprojected reducer scene even while the main window
+is hidden. Only live, non-exiting agent slots supply its working/waiting names.
+Waits and pending approvals take precedence over work; the personal focus timer
+never supplies an activity signal. An unconfigured or stopped feed is not idle.
 The vertical elevator moves between floors, and horizontal paging is limited
 to the selected floor. Venue speech comes from the shared floor simulation.
 The illustrated page holds a line from the moment both people are in earshot;

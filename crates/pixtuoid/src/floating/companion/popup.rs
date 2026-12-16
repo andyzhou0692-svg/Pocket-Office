@@ -1,18 +1,23 @@
 //! An explicitly opted-in desktop companion. The snapshot path has no feed or file handles.
+mod activity;
 mod model;
 mod paint;
 
 use super::approvals::{Feed, Status};
 use super::codex_bridge::Listener;
+use activity::Activity;
 use anyhow::{anyhow, Result};
 use model::{Control, Model};
 pub(in crate::floating) use paint::snapshot;
 use paint::Hit;
+use pixtuoid_core::SceneState;
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, WindowEvent};
@@ -33,7 +38,13 @@ fn window_attrs() -> WindowAttributes {
         .with_active(false)
 }
 
-pub(in crate::floating) fn create(note: PathBuf) -> Result<Host> {
+type SceneFeed = watch::Receiver<Arc<SceneState>>;
+
+pub(in crate::floating) fn create(
+    note: PathBuf,
+    scene: SceneFeed,
+    tracking_enabled: bool,
+) -> Result<Host> {
     // Acquire the relay before creating a native event loop or reading the
     // pin. Reopening an existing companion leaves its focus and timer alone.
     let listener = match Listener::open() {
@@ -41,10 +52,27 @@ pub(in crate::floating) fn create(note: PathBuf) -> Result<Host> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error.into()),
         Err(_) => None,
     };
-    Ok(from_note(note, listener))
+    Ok(from_note(note, listener, scene, tracking_enabled))
 }
 
-fn from_note(note: PathBuf, listener: Option<Listener>) -> Host {
+fn read_activity(scene: &mut SceneFeed, tracking_enabled: bool) -> Activity {
+    if !tracking_enabled || scene.has_changed().is_err() {
+        return Activity {
+            tracking_unavailable: true,
+            ..Activity::default()
+        };
+    }
+    // Don't hold the watch lock while sorting display names; the reducer writes here.
+    let latest = Arc::clone(&*scene.borrow_and_update());
+    Activity::from_scene(&latest)
+}
+
+fn from_note(
+    note: PathBuf,
+    listener: Option<Listener>,
+    mut scene: SceneFeed,
+    tracking_enabled: bool,
+) -> Host {
     let model = Model::reopen(&note);
     let started = Instant::now();
     Host {
@@ -52,6 +80,9 @@ fn from_note(note: PathBuf, listener: Option<Listener>) -> Host {
         ever_opened: false,
         model,
         feed: Feed::new(),
+        activity: read_activity(&mut scene, tracking_enabled),
+        scene,
+        tracking_enabled,
         listener,
         status: Status::Unavailable,
         note,
@@ -110,7 +141,13 @@ impl Native {
             win,
         })
     }
-    fn paint(&mut self, model: &Model, status: &Status, now: Duration) -> Result<()> {
+    fn paint(
+        &mut self,
+        model: &Model,
+        status: &Status,
+        activity: &Activity,
+        now: Duration,
+    ) -> Result<()> {
         let size = self.win.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return Ok(());
@@ -118,7 +155,7 @@ impl Native {
         self.surface
             .resize(w, h)
             .map_err(|e| anyhow!("sizing companion window: {e}"))?;
-        let image = paint::render(w.get(), h.get(), model, status, now);
+        let image = paint::render(w.get(), h.get(), model, status, activity, now);
         let mut buf = self
             .surface
             .buffer_mut()
@@ -133,12 +170,15 @@ pub(in crate::floating) struct Host {
     window: Option<Native>,
     ever_opened: bool,
     model: Model,
+    scene: SceneFeed,
+    tracking_enabled: bool,
+    activity: Activity,
     feed: Feed,
     listener: Option<Listener>,
     status: Status,
     note: PathBuf,
     started: Instant,
-    last_visual_tick: Option<(bool, Option<u64>)>,
+    last_visual_tick: Option<(bool, Option<u64>, u64)>,
     next_feed: Instant,
     mods: ModifiersState,
     pointer: Option<PhysicalPosition<f64>>,
@@ -160,6 +200,7 @@ fn merge(claude: &Status, mut codex: Vec<super::approvals::Request>) -> Status {
 
 impl Host {
     pub(in crate::floating) fn show(&mut self, el: &ActiveEventLoop, focus: bool) -> Result<()> {
+        self.refresh_activity();
         if let Some(w) = &self.window {
             w.win.set_visible(true);
         } else {
@@ -221,11 +262,20 @@ impl Host {
         self.model.page = self.model.page.min(self.pages().saturating_sub(1));
         changed
     }
-    fn pages(&self) -> usize {
-        match &self.status {
-            Status::Ready(rows) => rows.len(),
-            Status::Unavailable => 0,
+    fn refresh_activity(&mut self) -> bool {
+        if !self.tracking_enabled || matches!(self.scene.has_changed(), Ok(false)) {
+            return false;
         }
+        let next = read_activity(&mut self.scene, self.tracking_enabled);
+        if self.activity == next {
+            return false;
+        }
+        self.activity = next;
+        self.model.page = self.model.page.min(self.pages().saturating_sub(1));
+        true
+    }
+    fn pages(&self) -> usize {
+        paint::detail_pages(&self.activity, &self.status)
     }
     fn page(&mut self, next: bool) {
         self.model.page = if next {
@@ -409,7 +459,7 @@ impl ApplicationHandler for Host {
                 let now = self.now();
                 self.model.timer.check(now);
                 if let Some(v) = &mut self.window {
-                    if let Err(e) = v.paint(&self.model, &self.status, now) {
+                    if let Err(e) = v.paint(&self.model, &self.status, &self.activity, now) {
                         self.error(el, e);
                     }
                 }
@@ -423,18 +473,20 @@ impl ApplicationHandler for Host {
             el.set_control_flow(ControlFlow::Wait);
             return;
         }
-        let mut changed = false;
+        // The office's existing SceneChanged event wakes this same loop even
+        // while its main window is hidden. No separate source watcher or timer.
+        let mut changed = self.refresh_activity();
         if now >= self.next_feed {
             self.feed.refresh();
-            changed = self.refresh_requests();
+            changed |= self.refresh_requests();
             self.next_feed = now + FEED_POLL;
         }
         let elapsed = now.duration_since(self.started);
         let before = self.model.timer;
         self.model.timer.check(elapsed);
         changed |= self.model.timer != before;
-        let breathing =
-            !self.model.details && self.model.timer == model::Timer::Ready && self.pages() == 0;
+        let breathing = !self.model.details
+            && paint::pose(&self.activity, &self.status) == super::scene::CompanionPose::Nap;
         let mut wake = self.next_feed;
         if breathing {
             wake = wake.min(now + super::scene::until_next_breath(elapsed));
@@ -453,7 +505,16 @@ impl ApplicationHandler for Host {
             }
             _ => None,
         };
-        let tick = (breathing && super::scene::inhale(elapsed), seconds);
+        let roster_page = if self.model.details {
+            0
+        } else {
+            paint::roster_page(&self.activity, elapsed)
+        };
+        let tick = (
+            breathing && super::scene::inhale(elapsed),
+            seconds,
+            roster_page,
+        );
         let animation_changed = self.last_visual_tick.replace(tick) != Some(tick);
         if changed || animation_changed {
             self.redraw();
@@ -465,12 +526,98 @@ impl ApplicationHandler for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture_host(note: PathBuf, listener: Option<Listener>) -> Host {
+        let (_, scene) = watch::channel(Arc::new(SceneState::default()));
+        from_note(note, listener, scene, false)
+    }
+    #[test]
+    fn popup_follows_the_latest_office_scene_without_starting_the_timer() {
+        use pixtuoid_core::{AgentEvent, AgentId, Reducer, Transport};
+        use std::time::SystemTime;
+
+        let mut scene = SceneState::uniform(4);
+        let mut reducer = Reducer::new();
+        let agent = AgentId::from_parts("codex", "synthetic");
+        let now = SystemTime::UNIX_EPOCH;
+        reducer.apply(
+            &mut scene,
+            AgentEvent::SessionStart {
+                agent_id: agent,
+                parent_id: None,
+                source: "codex".into(),
+                session_id: "synthetic".into(),
+                cwd: "/fixture".into(),
+            },
+            now,
+            Transport::Hook,
+        );
+        scene.agents.get_mut(&agent).unwrap().label = "Vivian".into();
+        reducer.apply(
+            &mut scene,
+            AgentEvent::ActivityStart {
+                agent_id: agent,
+                tool_use_id: None,
+                detail: None,
+            },
+            now,
+            Transport::Hook,
+        );
+        let (tx, rx) = watch::channel(Arc::new(scene.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = from_note(dir.path().join("pin"), None, rx.clone(), true);
+        assert_eq!(
+            host.activity.working,
+            ["Vivian"],
+            "already working when popup opened"
+        );
+        assert_eq!(host.model.timer, model::Timer::Ready);
+        reducer.apply(
+            &mut scene,
+            AgentEvent::Waiting {
+                agent_id: agent,
+                reason: "input".into(),
+            },
+            now,
+            Transport::Hook,
+        );
+        tx.send_replace(Arc::new(scene.clone()));
+        assert!(host.refresh_activity());
+        assert_eq!(host.activity.waiting, ["Vivian"]);
+        assert!(host.activity.working.is_empty());
+        host.hide();
+        reducer.apply(
+            &mut scene,
+            AgentEvent::ActivityEnd {
+                agent_id: agent,
+                tool_use_id: None,
+            },
+            now,
+            Transport::Hook,
+        );
+        reducer.tick(
+            &mut scene,
+            now + pixtuoid_core::state::reducer::ACTIVE_GRACE_WINDOW,
+        );
+        tx.send_replace(Arc::new(scene));
+        assert!(host.refresh_activity());
+        assert_eq!(host.activity, Activity::default());
+        assert!(!host.refresh_activity());
+        assert_eq!(host.model.timer, model::Timer::Ready);
+        let unconfigured = from_note(dir.path().join("unused"), None, rx, false);
+        assert!(unconfigured.activity.tracking_unavailable);
+        drop(tx);
+        assert!(host.refresh_activity());
+        assert!(
+            host.activity.tracking_unavailable,
+            "a stopped tracker is not an idle office"
+        );
+    }
     #[test]
     fn cold_popup_and_office_round_trip_keep_the_timer_and_saved_pin() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("companion-pin.txt");
         std::fs::write(&file, "Saved").unwrap();
-        let mut host = from_note(file.clone(), None);
+        let mut host = fixture_host(file.clone(), None);
         assert_eq!(host.model.pin, "Saved");
         assert!(!host.key(Key::Character("f"), None, false));
         let timer = host.model.timer;
@@ -517,7 +664,7 @@ mod tests {
         let listener = Listener::in_dir(dir.path()).unwrap();
         let sender = UnixDatagram::unbound().unwrap();
         sender.connect(dir.path().join("approvals.sock")).unwrap();
-        let mut host = from_note(dir.path().join("pin"), Some(listener));
+        let mut host = fixture_host(dir.path().join("pin"), Some(listener));
         host.hide();
         let now = Instant::now();
         sender.send(br#"{"event":"Ask","session":"synthetic","call":"example","tool":"Read","project":"demo"}"#).unwrap();
