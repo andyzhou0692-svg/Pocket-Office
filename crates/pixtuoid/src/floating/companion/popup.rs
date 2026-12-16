@@ -5,6 +5,7 @@ mod paint;
 
 use super::approvals::{Feed, Status};
 use super::codex_bridge::Listener;
+use crate::floating::tracking::CoverageFeed;
 use activity::Activity;
 use anyhow::{anyhow, Result};
 use model::{Control, Model};
@@ -43,7 +44,7 @@ type SceneFeed = watch::Receiver<Arc<SceneState>>;
 pub(in crate::floating) fn create(
     note: PathBuf,
     scene: SceneFeed,
-    tracking_enabled: bool,
+    coverage: CoverageFeed,
 ) -> Result<Host> {
     // Acquire the relay before creating a native event loop or reading the
     // pin. Reopening an existing companion leaves its focus and timer alone.
@@ -52,11 +53,12 @@ pub(in crate::floating) fn create(
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error.into()),
         Err(_) => None,
     };
-    Ok(from_note(note, listener, scene, tracking_enabled))
+    Ok(from_note(note, listener, scene, coverage))
 }
 
-fn read_activity(scene: &mut SceneFeed, tracking_enabled: bool) -> Activity {
-    if !tracking_enabled || scene.has_changed().is_err() {
+fn read_activity(scene: &mut SceneFeed, coverage: &mut CoverageFeed) -> Activity {
+    let coverage = coverage.borrow_and_update();
+    if scene.has_changed().is_err() {
         return Activity {
             tracking_unavailable: true,
             ..Activity::default()
@@ -64,14 +66,14 @@ fn read_activity(scene: &mut SceneFeed, tracking_enabled: bool) -> Activity {
     }
     // Don't hold the watch lock while sorting display names; the reducer writes here.
     let latest = Arc::clone(&*scene.borrow_and_update());
-    Activity::from_scene(&latest)
+    Activity::from_scene(&latest, &coverage)
 }
 
 fn from_note(
     note: PathBuf,
     listener: Option<Listener>,
     mut scene: SceneFeed,
-    tracking_enabled: bool,
+    mut coverage: CoverageFeed,
 ) -> Host {
     let model = Model::reopen(&note);
     let started = Instant::now();
@@ -80,9 +82,9 @@ fn from_note(
         ever_opened: false,
         model,
         feed: Feed::new(),
-        activity: read_activity(&mut scene, tracking_enabled),
+        activity: read_activity(&mut scene, &mut coverage),
         scene,
-        tracking_enabled,
+        coverage,
         listener,
         status: Status::Unavailable,
         note,
@@ -171,7 +173,7 @@ pub(in crate::floating) struct Host {
     ever_opened: bool,
     model: Model,
     scene: SceneFeed,
-    tracking_enabled: bool,
+    coverage: CoverageFeed,
     activity: Activity,
     feed: Feed,
     listener: Option<Listener>,
@@ -263,10 +265,10 @@ impl Host {
         changed
     }
     fn refresh_activity(&mut self) -> bool {
-        if !self.tracking_enabled || matches!(self.scene.has_changed(), Ok(false)) {
+        if !self.coverage.borrow().has_changed() && matches!(self.scene.has_changed(), Ok(false)) {
             return false;
         }
-        let next = read_activity(&mut self.scene, self.tracking_enabled);
+        let next = read_activity(&mut self.scene, &mut self.coverage);
         if self.activity == next {
             return false;
         }
@@ -526,9 +528,48 @@ impl ApplicationHandler for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn coverage(sources: &[&str]) -> CoverageFeed {
+        let connected = sources.iter().map(|s| (*s).to_owned()).collect();
+        watch::channel(crate::floating::tracking::Coverage::for_sources(
+            &connected,
+            &[],
+        ))
+        .1
+    }
     fn fixture_host(note: PathBuf, listener: Option<Listener>) -> Host {
         let (_, scene) = watch::channel(Arc::new(SceneState::default()));
-        from_note(note, listener, scene, false)
+        from_note(note, listener, scene, coverage(&[]))
+    }
+    #[test]
+    fn failed_connected_watcher_updates_an_unchanged_office_without_claiming_idle() {
+        use crate::floating::tracking::Coverage;
+        use pixtuoid_core::source::manager::SourceDeath;
+        let connected = ["copilot".to_owned()].into_iter().collect();
+        let (health, coverage) = watch::channel(Coverage::for_sources(&connected, &[]));
+        let (_office, scene) = watch::channel(Arc::new(SceneState::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = from_note(dir.path().join("pin"), None, scene, coverage);
+        assert_eq!(
+            paint::pose(&host.activity, &host.status),
+            super::super::scene::CompanionPose::Nap
+        );
+        let mut deaths = vec![SourceDeath::new("omp", "watch setup failed")];
+        health.send_replace(Coverage::for_sources(&connected, &deaths));
+        assert!(
+            !host.refresh_activity(),
+            "disconnected watcher is irrelevant"
+        );
+        deaths.push(SourceDeath::new("copilot", "watch setup failed"));
+        health.send_replace(Coverage::for_sources(&connected, &deaths));
+        assert!(
+            host.refresh_activity(),
+            "no office event or timer is required"
+        );
+        assert_eq!(
+            paint::pose(&host.activity, &host.status),
+            super::super::scene::CompanionPose::Coffee
+        );
+        assert!(!host.refresh_activity());
     }
     #[test]
     fn popup_follows_the_latest_office_scene_without_starting_the_timer() {
@@ -564,7 +605,12 @@ mod tests {
         );
         let (tx, rx) = watch::channel(Arc::new(scene.clone()));
         let dir = tempfile::tempdir().unwrap();
-        let mut host = from_note(dir.path().join("pin"), None, rx.clone(), true);
+        let mut host = from_note(
+            dir.path().join("pin"),
+            None,
+            rx.clone(),
+            coverage(&["codex"]),
+        );
         assert_eq!(
             host.activity.working,
             ["Vivian"],
@@ -603,7 +649,7 @@ mod tests {
         assert_eq!(host.activity, Activity::default());
         assert!(!host.refresh_activity());
         assert_eq!(host.model.timer, model::Timer::Ready);
-        let unconfigured = from_note(dir.path().join("unused"), None, rx, false);
+        let unconfigured = from_note(dir.path().join("unused"), None, rx, coverage(&[]));
         assert!(unconfigured.activity.tracking_unavailable);
         drop(tx);
         assert!(host.refresh_activity());

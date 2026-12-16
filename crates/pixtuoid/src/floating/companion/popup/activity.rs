@@ -1,4 +1,5 @@
 use crate::floating::illustrated::title;
+use crate::floating::tracking::Coverage;
 use pixtuoid_core::{state::ActivityState, SceneState};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -9,11 +10,17 @@ pub(super) struct Activity {
 }
 
 impl Activity {
-    pub(super) fn from_scene(scene: &SceneState) -> Self {
-        let mut summary = Self::default();
+    pub(super) fn from_scene(scene: &SceneState, coverage: &Coverage) -> Self {
+        let mut summary = Self {
+            tracking_unavailable: !coverage.can_confirm_idle,
+            ..Self::default()
+        };
         for (&id, slot) in &scene.agents {
             // A replayed transcript may say "active" even when that lifetime ended.
-            if slot.exiting_at.is_some() || !scene.is_live_generation(id, slot.created_at) {
+            if slot.exiting_at.is_some()
+                || !scene.is_live_generation(id, slot.created_at)
+                || !coverage.observes(&slot.source)
+            {
                 continue;
             }
             let names = match slot.state {
@@ -49,6 +56,13 @@ mod tests {
         AgentEvent, AgentId, Reducer, Transport,
     };
     use std::time::{Duration, SystemTime};
+
+    fn activity(scene: &SceneState) -> Activity {
+        Activity::from_scene(
+            scene,
+            &Coverage::for_sources(&["codex".to_owned()].into_iter().collect(), &[]),
+        )
+    }
 
     fn enter(
         scene: &mut SceneState,
@@ -93,6 +107,55 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_watchers_stale_wait_does_not_hide_a_healthy_workers_name() {
+        use pixtuoid_core::source::manager::SourceDeath;
+        let now = SystemTime::UNIX_EPOCH;
+        let mut scene = SceneState::uniform(2);
+        let mut reducer = Reducer::new();
+        enter(
+            &mut scene,
+            &mut reducer,
+            "1",
+            None,
+            "Vivian",
+            working(),
+            Transport::Hook,
+        );
+        let copilot = AgentId::from_parts("copilot", "2");
+        reducer.apply(
+            &mut scene,
+            AgentEvent::SessionStart {
+                agent_id: copilot,
+                parent_id: None,
+                source: "copilot".into(),
+                session_id: "2".into(),
+                cwd: "/test".into(),
+            },
+            now,
+            Transport::Jsonl,
+        );
+        reducer.apply(
+            &mut scene,
+            AgentEvent::Waiting {
+                agent_id: copilot,
+                reason: "input".into(),
+            },
+            now,
+            Transport::Jsonl,
+        );
+        let sources = ["codex".to_owned(), "copilot".to_owned()]
+            .into_iter()
+            .collect();
+        let before = Activity::from_scene(&scene, &Coverage::for_sources(&sources, &[]));
+        assert_eq!(before.waiting.len(), 1);
+        let covered = Coverage::for_sources(&sources, &[SourceDeath::new("copilot", "failed")]);
+        let after = Activity::from_scene(&scene, &covered);
+        assert!(after.waiting.is_empty());
+        assert_eq!(after.working, ["Vivian"]);
+        assert!(after.tracking_unavailable);
+    }
+
+    #[test]
     fn ordered_badge_names_cover_root_and_delegates_on_every_floor() {
         let mut scene = SceneState::uniform(1);
         let mut reducer = Reducer::new();
@@ -127,18 +190,18 @@ mod tests {
             scene.agents[&vivian].floor_idx,
             scene.agents[&tom].floor_idx
         );
-        let summary = Activity::from_scene(&scene);
+        let summary = activity(&scene);
         assert_eq!(summary.working, ["Alison", "Vivian"]);
         assert_eq!(summary.waiting, ["Tao Chen"]);
 
         scene.agents.get_mut(&tom).unwrap().state = working();
         scene.agents.get_mut(&alison).unwrap().exiting_at = Some(SystemTime::UNIX_EPOCH);
         scene.agents.get_mut(&vivian).unwrap().state = ActivityState::Idle;
-        let summary = Activity::from_scene(&scene);
+        let summary = activity(&scene);
         assert_eq!(summary.working, ["Tao Chen"]);
         assert!(summary.waiting.is_empty());
         scene.agents.remove(&tom);
-        assert_eq!(Activity::from_scene(&scene), Activity::default());
+        assert_eq!(activity(&scene), Activity::default());
     }
 
     #[test]
@@ -173,7 +236,7 @@ mod tests {
             Transport::Hook,
         );
         scene.agents.get_mut(&id).unwrap().created_at += Duration::from_secs(1);
-        assert_eq!(Activity::from_scene(&scene), Activity::default());
+        assert_eq!(activity(&scene), Activity::default());
     }
 
     #[test]
@@ -189,7 +252,7 @@ mod tests {
             working(),
             Transport::Hook,
         );
-        let summary = Activity::from_scene(&scene);
+        let summary = activity(&scene);
         assert_eq!(summary.working, ["Unnamed agent"]);
     }
 }

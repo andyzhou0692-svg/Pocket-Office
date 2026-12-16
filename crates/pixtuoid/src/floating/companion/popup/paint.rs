@@ -339,7 +339,7 @@ fn frame(
     } else if live_pose == CompanionPose::Nap {
         c.text(left, row, "No active sessions", 13., MUTED);
     } else if live_pose == CompanionPose::Coffee {
-        c.text(left, row, "Check full office for connections", 13., MUTED);
+        c.text(left, row, "Check: pocket-office sources", 13., MUTED);
     }
     c.button(DETAILS, "[A] Details", m.focus == Some(Control::Approvals));
     c.panel(

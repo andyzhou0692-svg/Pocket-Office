@@ -283,13 +283,29 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # PR base and pre-push main may be multiple commits back.
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust # see the clippy job's note
       - uses: taiki-e/install-action@cargo-semver-checks
       - uses: extractions/setup-just@v4
-      - run: just semver
+      - name: Check the published baseline and this fork's APIs
+        env:
+          FORK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$FORK_BASE" || "$FORK_BASE" =~ ^0+$ ]]; then
+            # Manual run or new branch: test the branch's delta, or main's last commit.
+            FORK_BASE=$(git merge-base HEAD origin/main)
+            if [[ "$FORK_BASE" == "$(git rev-parse HEAD)" ]]; then
+              FORK_BASE=$(git rev-parse HEAD^1)
+            fi
+          elif ! git cat-file -e "${FORK_BASE}^{commit}"; then
+            # A force-push can leave the previous tip outside reachable history.
+            git fetch --no-tags --depth=1 origin "$FORK_BASE"
+          fi
+          just semver "$FORK_BASE"
 
   coverage:
     name: coverage
