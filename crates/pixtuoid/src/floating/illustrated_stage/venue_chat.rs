@@ -63,7 +63,7 @@ impl PageEngine {
             false
         });
         for i in 0..actors.len() {
-            let Some(text) = actors[i].speech.take() else {
+            let Some(std::borrow::Cow::Borrowed(text)) = actors[i].speech.take() else {
                 continue;
             };
             let Some(venue) = in_earshot(&actors[i], actors) else {
@@ -86,7 +86,7 @@ impl PageEngine {
         }
         for line in &self.venue_lines {
             if let Some(actor) = actors.iter_mut().find(|a| a.id == line.speaker) {
-                actor.speech = Some(line.text);
+                actor.speech = Some(line.text.into());
             }
         }
     }

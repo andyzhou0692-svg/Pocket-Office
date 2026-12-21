@@ -301,13 +301,18 @@ pub fn decode_hook_payload(v: Value) -> Result<Vec<AgentEvent>> {
                 .get("tool_use_id")
                 .and_then(|s| s.as_str())
                 .map(String::from);
-            let mut evs = vec![
-                identity(),
+            let finish = if source == crate::source::codex::SOURCE_NAME {
+                AgentEvent::CodexToolFinished {
+                    agent_id,
+                    tool_use_id,
+                }
+            } else {
                 AgentEvent::ActivityEnd {
                     agent_id,
                     tool_use_id,
-                },
-            ];
+                }
+            };
+            let mut evs = vec![identity(), finish];
             evs.extend(effort_info());
             Ok(evs)
         }

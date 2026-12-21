@@ -142,7 +142,63 @@ fn eighth_idle_keeps_the_same_desk_on_a_reachable_overflow_page() {
 }
 
 #[test]
-fn trading_morale_uses_the_world_clock_at_the_target_only_on_the_trading_floor() {
+fn residents_walk_to_lunch_and_return_without_moving_any_live_worker() {
+    let mut stage = stage();
+    let scene = SceneState::uniform(16);
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(300);
+    let mut last = stage.frame(&scene, start, &pixtuoid_scene::theme::GOLDMAN);
+    let mut gathered = false;
+    for n in 1..=600 {
+        let frame = stage.frame(
+            &scene,
+            start + Duration::from_millis(n * 100),
+            &pixtuoid_scene::theme::GOLDMAN,
+        );
+        for a in &frame.actors {
+            let b = last.actors.iter().find(|p| p.id == a.id).unwrap();
+            assert!(
+                (a.at.x - b.at.x).abs() + (a.at.y - b.at.y).abs() <= 12,
+                "a break teleported {}",
+                a.label
+            );
+        }
+        let guests = frame
+            .actors
+            .iter()
+            .filter(|a| {
+                a.resident
+                    && a.action == Action::Stand
+                    && a.at.x > 900
+                    && a.at.y > 390
+                    && a.at.y < 480
+            })
+            .count();
+        if guests >= 2
+            && !gathered
+            && frame
+                .actors
+                .iter()
+                .any(|a| a.at.x > 900 && a.speech.is_some())
+        {
+            if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
+                super::super::illustrated::render(&frame, n * 100, false)
+                    .unwrap()
+                    .save(std::path::PathBuf::from(dir).join("pizza-break.png"))
+                    .unwrap();
+            }
+            gathered = true;
+        }
+        if n == 600 {
+            assert_eq!(guests, 0);
+        }
+        last = frame;
+    }
+    assert!(gathered, "the lunch guests never spoke at the counter");
+    assert!(scene.agents.is_empty());
+}
+
+#[test]
+fn pizza_lunch_stays_on_the_trading_sideboard_without_adding_people() {
     use super::super::illustrated;
     let theme = &pixtuoid_scene::theme::GOLDMAN;
     let mut stage = stage();
@@ -154,30 +210,47 @@ fn trading_morale_uses_the_world_clock_at_the_target_only_on_the_trading_floor()
         f.pets.clear();
         illustrated::render(&f, 0, false).unwrap()
     };
-    let off = render(&mut stage, 20_000);
-    let impact = render(&mut stage, 5_500);
-    let hits = (324..367)
-        .flat_map(|y| (1040..1080).map(move |x| (x, y)))
-        .filter(|&(x, y)| impact.get_pixel(x, y) != off.get_pixel(x, y))
-        .count();
-    assert!(hits > 30, "impact never reached the illustrated bullseye");
+    let off = render(&mut stage, 60_000);
+    let lunch = render(&mut stage, 5_500);
+    let mut changed = 0;
+    for (x, y, p) in lunch.enumerate_pixels() {
+        if p != off.get_pixel(x, y) {
+            assert!(
+                (1020..1120).contains(&x) && (330..390).contains(&y),
+                "the lunch must never put spectators on the carpet or at desks: ({x},{y})"
+            );
+            changed += 1;
+        }
+    }
+    assert!(changed > 350, "no open pizza box on the sideboard");
     assert!(
-        impact != render(&mut stage, 3_500),
-        "the flight must travel"
-    );
-    assert!(
-        impact == render(&mut stage, 305_500),
+        lunch == render(&mut stage, 305_500),
         "actual five-minute recurrence"
     );
+    let late = render(&mut stage, 40_000);
+    assert!(late != lunch && late != off, "late lunch still has slices");
     if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
-        impact
-            .save(std::path::PathBuf::from(dir).join("trading-event.png"))
+        let dir = std::path::PathBuf::from(dir);
+        off.save(dir.join("trading-refreshments.png")).unwrap();
+        lunch.save(dir.join("trading-pizza-lunch.png")).unwrap();
+        let lunch_time = SystemTime::UNIX_EPOCH + Duration::from_millis(5_500);
+        // Art proof gets a fresh monotonic scene clock, not the deliberately
+        // scrambled point-in-time samples used for the comparison above.
+        let mut preview = self::stage();
+        preview.frame(&scene, SystemTime::UNIX_EPOCH, theme);
+        illustrated::render(&preview.frame(&scene, lunch_time, theme), 0, false)
+            .unwrap()
+            .save(dir.join("trading-lunch-with-coworkers.png"))
+            .unwrap();
+        image::imageops::crop_imm(&lunch, 1008, 295, 112, 132)
+            .to_image()
+            .save(dir.join("trading-pizza-detail.png"))
             .unwrap();
     }
     for _ in 0..2 {
         stage.navigate(Nav::Up).unwrap();
         assert!(
-            render(&mut stage, 5_500) == render(&mut stage, 20_000),
+            render(&mut stage, 5_500) == render(&mut stage, 60_000),
             "only the trading floor hosts the event"
         );
     }
@@ -362,13 +435,16 @@ fn readable_venue_turn_starts_at_arrival_and_ends_when_the_partner_leaves() {
         actor.action = Action::Stand;
         page.visits.insert(actor.id, (place, actor.at));
     }
-    let mut show = |offset, listener_action, lines| {
+    let mut show = |offset, listener_action, lines: [Option<&'static str>; 2]| {
         let [first, second] = lines;
-        actors[0].speech = first;
-        actors[1].speech = second;
+        actors[0].speech = first.map(std::borrow::Cow::Borrowed);
+        actors[1].speech = second.map(std::borrow::Cow::Borrowed);
         actors[1].action = listener_action;
         page.retain_conversations_in_earshot(&mut actors, start + Duration::from_secs(offset));
-        [actors[0].speech, actors[1].speech]
+        [0, 1].map(|i| match actors[i].speech.as_ref() {
+            Some(std::borrow::Cow::Borrowed(text)) => Some(*text),
+            _ => None,
+        })
     };
     let walking = Action::Walk {
         left: true,
@@ -399,8 +475,8 @@ fn quiet_neighbors_exchange_two_readable_turns_soon_after_launch() {
             assert_eq!(actor.state, State::Idle);
             assert!(actor.resident);
             assert_ne!(actor.action, Action::Sleep, "wake before speaking");
-            let turn = (actor.id, actor.speech.unwrap());
-            *seen.entry(turn).or_insert(0) += 1;
+            let turn = (actor.id, actor.speech.clone().unwrap());
+            *seen.entry(turn.clone()).or_insert(0) += 1;
             if turns.last() != Some(&turn) {
                 turns.push(turn);
                 if let Some(dir) = std::env::var_os("POCKET_OFFICE_ART_PROOF_DIR") {
@@ -443,7 +519,7 @@ fn ambient_dialogue_appears_above_its_speaker_with_the_office_theme() {
         else {
             continue;
         };
-        let text = speaker.speech.unwrap();
+        let text = speaker.speech.as_deref().unwrap();
         let visits = &stage.engines[&stage.current].visits;
         let (venue, spot) = visits[&speaker.id];
         assert_eq!(speaker.at, spot, "don't speak before reaching the room");

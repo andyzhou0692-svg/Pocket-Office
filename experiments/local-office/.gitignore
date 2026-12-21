@@ -1,0 +1,5 @@
+# Keep personal input and model output outside version control.
+*.json
+*.jsonl
+local-office
+lab-checks

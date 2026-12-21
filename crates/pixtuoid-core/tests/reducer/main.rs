@@ -1,5 +1,6 @@
 mod activity;
 mod child_ledger;
+mod codex;
 mod display;
 mod lifecycle;
 mod liveness;

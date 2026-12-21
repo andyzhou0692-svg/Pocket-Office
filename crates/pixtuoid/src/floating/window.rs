@@ -16,7 +16,7 @@ use pixtuoid_core::state::{DaemonLiveness, SceneState, MAX_FLOORS};
 use tokio::sync::watch;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 #[cfg(target_os = "macos")]
@@ -25,6 +25,7 @@ use winit::window::{Fullscreen, ResizeDirection, Window, WindowId, WindowLevel};
 
 use super::illustrated_stage::Nav;
 use super::offscreen::OfficeRenderer;
+use super::org_panel::{Origin, Panel as OrgPanel};
 use crate::config::{self, FloatingConfig};
 use pixtuoid_scene::floor::{project_display_floor_scene, DisplayFloorRole, FloorMeta};
 use pixtuoid_scene::theme::Theme;
@@ -44,6 +45,10 @@ pub(crate) struct FloatingApp {
     popup_active: bool,
     startup_error: Option<anyhow::Error>,
     inspector: super::illustrated_inspector::Inspector,
+    org: Option<OrgPanel>,
+    brain: Option<super::brain_panel::Panel>,
+    org_aliases: BTreeMap<String, String>,
+    org_sessions: PathBuf,
     illustrated: Option<super::illustrated_stage::Stage>,
     elevator: Option<Elevator>,
     surface_blit: super::illustrated::blit::SurfaceBlit,
@@ -243,12 +248,17 @@ impl FloatingApp {
         floor_caps: Arc<[AtomicUsize; MAX_FLOORS]>,
         first_run: bool,
         coverage: super::tracking::CoverageFeed,
+        org_sessions: PathBuf,
     ) -> Self {
         Self {
             companion: None,
             popup_active: false,
             startup_error: None,
             inspector: Default::default(),
+            org: None,
+            brain: None,
+            org_aliases: visual_coworker_names.clone(),
+            org_sessions,
             illustrated: (!custom).then(|| {
                 super::illustrated_stage::Stage::new(
                     visual_coworker_names.clone(),
@@ -323,6 +333,53 @@ impl FloatingApp {
         #[cfg(not(target_os = "macos"))]
         if let Some(window) = self.window.as_ref() {
             window.focus_window();
+        }
+    }
+
+    fn open_org(&mut self, origin: Origin) {
+        self.org = Some(
+            OrgPanel::open(&self.config_path, origin).with_sessions(self.org_sessions.clone()),
+        );
+        self.elevator = None;
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn open_brain(&mut self, origin: Origin) {
+        self.brain = Some(super::brain_panel::Panel::open(&self.config_path, origin));
+        self.elevator = None;
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn brain_input(&mut self, close: Option<Origin>, event_loop: &ActiveEventLoop) {
+        if let Some(origin) = close {
+            self.brain = None;
+            if origin == Origin::Popup {
+                self.try_show_popup(event_loop);
+            }
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn org_input(&mut self, close: Option<Origin>, event_loop: &ActiveEventLoop) {
+        if let Some(origin) = close {
+            self.org = None;
+            if origin == Origin::Popup {
+                self.try_show_popup(event_loop);
+            }
+        } else if let Some(org) = self.org.as_mut() {
+            // A profile write may fsync; never hold the reducer watch lock over disk I/O.
+            let scene = Arc::clone(&self.scene_rx.borrow());
+            let coverage = self.coverage.borrow().clone();
+            org.apply_link(&scene, &self.org_aliases, &coverage);
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
         }
     }
 
@@ -404,7 +461,7 @@ impl FloatingApp {
         };
         let Some(enter) = fullscreen_shortcut(
             key,
-            self.inspector.title().is_some(),
+            self.org.is_some() || self.brain.is_some() || self.inspector.title().is_some(),
             observed_fullscreen(&window).is_some(),
         ) else {
             return false;
@@ -431,7 +488,12 @@ impl FloatingApp {
         if let Some(stage) = self.illustrated.as_mut() {
             let now = SystemTime::now();
             let frame = stage.frame(&self.scene_rx.borrow(), now, self.theme);
-            let panel = self.inspector.title();
+            let panel = self
+                .org
+                .as_ref()
+                .map(|_| "Org chart")
+                .or_else(|| self.brain.as_ref().map(|_| "Second Brain"))
+                .or_else(|| self.inspector.title());
             let title = panel.map_or_else(
                 || super::illustrated::window_title(&frame, self.first_run),
                 |tab| format!("Pocket Office · {tab}"),
@@ -444,7 +506,26 @@ impl FloatingApp {
                 self.elevator = None;
             }
             let room_image;
-            let (image, (l, t, w, h)) = if panel.is_some() {
+            let (image, (l, t, w, h)) = if let Some(org) = self.org.as_mut() {
+                let scene = Arc::clone(&self.scene_rx.borrow());
+                let coverage = self.coverage.borrow().clone();
+                (
+                    org.render(
+                        &scene,
+                        &self.org_aliases,
+                        &coverage,
+                        (win_w, win_h),
+                        window.scale_factor(),
+                        |id| stage.look(id),
+                    ),
+                    (0, 0, win_w, win_h),
+                )
+            } else if let Some(brain) = self.brain.as_mut() {
+                (
+                    brain.render((win_w, win_h), window.scale_factor()),
+                    (0, 0, win_w, win_h),
+                )
+            } else if panel.is_some() {
                 (
                     self.inspector.render(
                         &self.scene_rx.borrow(),
@@ -719,7 +800,12 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
         if self.popup_active {
             if let Some(popup) = self.companion.as_mut() {
                 popup.window_event(event_loop, window_id, event);
-                if popup.take_back() {
+                if let Some(dest) = popup.take_destination() {
+                    match dest {
+                        super::companion::Destination::OrgChart => self.open_org(Origin::Popup),
+                        super::companion::Destination::Brain => self.open_brain(Origin::Popup),
+                        super::companion::Destination::Office => {}
+                    }
                     self.restore_office(event_loop);
                 }
             }
@@ -753,6 +839,34 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 if self.handle_fullscreen(&event.logical_key) {
                     return;
                 }
+                if let Some(brain) = self.brain.as_mut() {
+                    if let Some(key) = super::illustrated_inspector::input(&event.logical_key) {
+                        let close = brain.key(key);
+                        self.brain_input(close, event_loop);
+                    }
+                    return;
+                }
+                if let Some(org) = self.org.as_mut() {
+                    if let Some(key) = super::illustrated_inspector::input(&event.logical_key) {
+                        let close = org.key(key);
+                        self.org_input(close, event_loop);
+                    }
+                    return;
+                }
+                if self.illustrated.is_some()
+                    && self.inspector.title().is_none()
+                    && matches!(event.logical_key.as_ref(), Key::Character("b" | "B"))
+                {
+                    self.open_brain(Origin::Office);
+                    return;
+                }
+                if self.illustrated.is_some()
+                    && self.inspector.title().is_none()
+                    && matches!(event.logical_key.as_ref(), Key::Character("g" | "G"))
+                {
+                    self.open_org(Origin::Office);
+                    return;
+                }
                 if self.illustrated.is_some()
                     && self
                         .inspector
@@ -782,11 +896,39 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 self.remember_geometry();
             }
             WindowEvent::CursorMoved { position, .. } => self.cursor = position,
+            WindowEvent::MouseWheel { delta, .. } if self.org.is_some() || self.brain.is_some() => {
+                let y = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(p) => p.y,
+                };
+                if y.abs() > 0. {
+                    let rows = if y > 0. { -1 } else { 1 };
+                    if let Some(org) = self.org.as_mut() {
+                        org.scroll(rows);
+                    }
+                    if let Some(brain) = self.brain.as_mut() {
+                        brain.scroll(rows);
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
+                if let Some(brain) = self.brain.as_mut() {
+                    let close = brain.click(self.cursor.x, self.cursor.y);
+                    self.brain_input(close, event_loop);
+                    return;
+                }
+                if let Some(org) = self.org.as_mut() {
+                    let close = org.click(self.cursor.x, self.cursor.y);
+                    self.org_input(close, event_loop);
+                    return;
+                }
                 if self.inspector.title().is_some() {
                     return;
                 }
@@ -803,6 +945,20 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                             self.cursor.y,
                         ) {
                             self.navigate(nav);
+                        } else if super::illustrated::org_at(
+                            size.width,
+                            size.height,
+                            self.cursor.x,
+                            self.cursor.y,
+                        ) {
+                            self.open_org(Origin::Office);
+                        } else if super::illustrated::brain_at(
+                            size.width,
+                            size.height,
+                            self.cursor.x,
+                            self.cursor.y,
+                        ) {
+                            self.open_brain(Origin::Office);
                         } else if !self.first_run
                             && super::illustrated::popup_at(
                                 size.width,
@@ -858,7 +1014,12 @@ impl ApplicationHandler<FloatingEvent> for FloatingApp {
                 .daemons()
                 .values()
                 .all(|d| d.liveness == DaemonLiveness::Down);
-        let next_tick = if self.inspector.title().is_some() {
+        let next_tick = if let Some(brain) = &self.brain {
+            brain.next_tick()
+        } else if self.org.is_some() {
+            // State events still wake the window immediately. An open chart has no room animation.
+            super::org_panel::POLL
+        } else if self.inspector.title().is_some() {
             // Poll the inspector's local async results independently of room animation.
             INSPECTOR_POLL
         } else if self.elevator.is_some() || self.illustrated.is_some() {

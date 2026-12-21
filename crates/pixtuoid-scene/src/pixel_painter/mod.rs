@@ -715,8 +715,6 @@ fn paint_frame(
         paint_drawable(d, ctx.buf, ctx.pack, ctx.cache, ctx.now, ctx.theme);
     }
 
-    trading_event::paint_trading_event(ctx.buf, ctx.layout, ctx.now);
-
     // Room-wide lightning bounce — LAST, so a Storm strike briefly flares the
     // whole interior (floor, walls, furniture, characters), not just the window
     // strip. No-op outside a strike / non-storm weather.

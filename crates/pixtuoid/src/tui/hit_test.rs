@@ -302,7 +302,7 @@ pub fn hit_test_furniture(layout: &Layout, mx: u16, my: u16) -> Option<&'static 
                 PodDecor::TradingClutter => "Trading Floor Clutter",
                 PodDecor::TradingBonusBoard => "Bonus Leaderboard",
                 PodDecor::TradingPhoneBank => "Phone Bank",
-                PodDecor::TradingVelcroTarget => "Velcro Target",
+                PodDecor::TradingVelcroTarget => "Refreshments",
                 PodDecor::ExecutiveRunner => "Executive Gallery Runner",
                 PodDecor::ExecutiveArtWall => "Monumental Art",
                 PodDecor::ExecutiveMoneyPainting => "One Hundred Dollar Oil Painting",

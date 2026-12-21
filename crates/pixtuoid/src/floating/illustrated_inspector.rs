@@ -52,12 +52,16 @@ impl Default for Inspector {
     }
 }
 
-fn input(key: &Key) -> Option<KeyCode> {
+pub(super) fn input(key: &Key) -> Option<KeyCode> {
     Some(match key {
         Key::Named(NamedKey::ArrowUp) => KeyCode::Up,
         Key::Named(NamedKey::ArrowDown) => KeyCode::Down,
         Key::Named(NamedKey::ArrowLeft) => KeyCode::Left,
         Key::Named(NamedKey::ArrowRight) => KeyCode::Right,
+        Key::Named(NamedKey::Home) => KeyCode::Home,
+        Key::Named(NamedKey::End) => KeyCode::End,
+        Key::Named(NamedKey::PageUp) => KeyCode::PageUp,
+        Key::Named(NamedKey::PageDown) => KeyCode::PageDown,
         Key::Named(NamedKey::Escape) => KeyCode::Esc,
         Key::Named(NamedKey::Tab) => KeyCode::Tab,
         Key::Named(NamedKey::Enter) => KeyCode::Enter,

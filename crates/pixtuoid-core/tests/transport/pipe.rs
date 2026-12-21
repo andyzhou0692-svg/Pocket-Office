@@ -46,6 +46,16 @@ async fn connect_client(name: &str) -> tokio::net::windows::named_pipe::NamedPip
 // ── Mirrored cases ────────────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn codex_tool_completion_is_not_stop() {
+    let name = pipe_name("codex");
+    let (tx, rx) = mpsc::channel(16);
+    let listener = HookSocketListener::bind(&name).await.unwrap();
+    let task = tokio::spawn(async move { listener.run(tx).await });
+    crate::check_codex_completion(connect_client(&name).await, rx).await;
+    task.abort();
+}
+
+#[tokio::test]
 async fn listener_parses_line_and_emits_event() {
     let name = pipe_name("parse");
     let (tx, mut rx) = mpsc::channel::<(Transport, AgentEvent)>(16);

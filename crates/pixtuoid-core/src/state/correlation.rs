@@ -5,7 +5,7 @@
 //! parent↔subagent tree; cross-slot correlation lives in the REDUCER's layer)
 //! is satisfied — [`Correlation`] is owned by and consulted only from
 //! `Reducer`, the DECISIONS (which arm fires, what gets suppressed, when a
-//! sweep cascades) stay in `reducer.rs`, and this module owns the seven maps'
+//! sweep cascades) stay in `reducer.rs`, and this module owns the maps'
 //! bookkeeping: the entry types, the TTL constants, the freshness predicates,
 //! and the one [`Correlation::gc`] pruning entry point. Don't move these maps
 //! onto `AgentSlot` (they span slots and are deliberately not a semver
@@ -129,7 +129,15 @@ pub(super) enum ToolEventKind {
     End,
 }
 
-/// The seven reducer-private correlation maps (see the module doc). Fields
+#[derive(Debug, Clone, Copy)]
+pub(super) enum CodexTurn {
+    Running(SystemTime),
+    // A missing completion record can leave the same rollout looking
+    // active indefinitely. Keep Stop until new activity or slot removal.
+    Stopped,
+}
+
+/// The reducer-private correlation maps (see the module doc). Fields
 /// are `pub(super)` on purpose: the reducer's arms keep their map-touching
 /// logic verbatim (`self.corr.<map>`), while the named predicates/pruning
 /// below carry the helper logic that is purely map-shaped.
@@ -194,6 +202,9 @@ pub(super) struct Correlation {
     /// change); pruned by `gc` on TTL like its hook-recency siblings and
     /// evicted with the slot in `sweep_exited`.
     pub(super) recent_proof_of_life: HashMap<AgentId, SystemTime>,
+    /// An open rollout is not enough: only in-turn events or an active
+    /// boundary observed by the owner probe postpone a tool's idle timer.
+    pub(super) codex_turns: HashMap<AgentId, CodexTurn>,
     /// `tool_use_id` that was Active immediately before an agent entered
     /// `Waiting` (a CC permission `Notification` fires mid-tool). When THAT
     /// tool's `ActivityEnd` (its `PostToolUse`) arrives, the permission has been
@@ -217,6 +228,10 @@ fn is_fresh(now: SystemTime, ts: SystemTime, ttl: Duration) -> bool {
 }
 
 impl Correlation {
+    pub(super) fn codex_turn_open(&self, id: AgentId) -> bool {
+        matches!(self.codex_turns.get(&id), Some(CodexTurn::Running(_)))
+    }
+
     /// Whether a hook `SessionEnd` for `id` (which had no slot) is still inside
     /// its [`HOOK_SESSION_END_TOMBSTONE_TTL`]: a trailing hook event delivered
     /// reordered after the end must not re-register the dead session. Shared by
@@ -246,6 +261,10 @@ impl Correlation {
             .retain(|_, ts| is_fresh(now, *ts, HOOK_SESSION_END_TOMBSTONE_TTL));
         self.recent_proof_of_life
             .retain(|_, ts| is_fresh(now, *ts, PROOF_OF_LIFE_TTL));
+        self.codex_turns.retain(|_, turn| match turn {
+            CodexTurn::Running(ts) => is_fresh(now, *ts, PROOF_OF_LIFE_TTL),
+            CodexTurn::Stopped => true,
+        });
         self.recent_task_drains
             .retain(|_, ts| is_fresh(now, *ts, DRAINED_TASK_TOMBSTONE_TTL));
         // Not-yet-ended entries ride until their end/sweep stamps ended_at

@@ -284,12 +284,11 @@ pub(super) fn unbind_session(pid_bindings: &mut HashMap<i32, HashSet<String>>, i
     });
 }
 
-/// ONE probe refresh, shared by the three sites that re-snapshot `live` (the
-/// initial seed, the 250ms rescan, the 60s poll). On a HEALTHY snapshot
+/// Shared by scan passes and the Codex append batch. On a HEALTHY snapshot
 /// (`Some`): replace the admission set, fold the snapshot into the
 /// negative-vouch ledger, then fold the id→pid bindings — registering every
 /// newly-seen pid with the exit watch (#223 rung 2); returns true so the
-/// caller re-emits `ProofOfLife` after its scan. On a probe FAILURE (`None`)
+/// caller can publish turn evidence or post-scan `ProofOfLife`. On a probe FAILURE (`None`)
 /// or no probe wired: change NOTHING — `ctx.live` keeps the previous ids
 /// (admission stays additive), the miss windows neither advance nor confirm,
 /// no bindings move, no `ProofOfLife` is emitted (the reducer's TTL absorbs

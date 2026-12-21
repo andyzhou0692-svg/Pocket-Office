@@ -558,10 +558,26 @@ mod tests {
             detail: None,
         };
         assert_eq!(event_source(&scene, &act), None);
+        let turn_updates = [
+            AgentEvent::VerifiedRunningTurn {
+                agent_id: id,
+                fresh_start: false,
+            },
+            AgentEvent::CodexToolFinished {
+                agent_id: id,
+                tool_use_id: None,
+            },
+        ];
+        for event in &turn_updates {
+            assert_eq!(event_source(&scene, event), None);
+        }
 
         // Once registered, the same event resolves via the slot's source.
         reducer.apply(&mut scene, ss, now, Transport::Jsonl);
         assert_eq!(event_source(&scene, &act), Some("claude-code"));
+        for event in &turn_updates {
+            assert_eq!(event_source(&scene, event), Some("claude-code"));
+        }
 
         // An EMPTY source on a carrying variant falls through to the slot.
         let empty = AgentEvent::Identity {

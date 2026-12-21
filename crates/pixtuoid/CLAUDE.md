@@ -41,6 +41,14 @@ In 200West, `illustrated_stage/desk_chat.rs` fills quiet stretches with occasion
 two-turn exchanges between adjacent idle desks. It writes only to the drawn
 actors, and yields to venue speech, live activity, or a coworker walking away.
 The desktop inspector reuses the agent tree and the local Skills/Chats browser.
+The **G** chart reads a private `org-chart.toml` beside the active config.
+Standing relationships are independent of live session parent IDs. Bind only
+explicitly identified sessions, never a render-only resident or a guessed persona.
+The chart shares the stage's appearance assignments and the popup's source coverage;
+closing it returns to the originating surface on the same event loop.
+The **B** field guide reads only the files named in a private `second-brain.toml`
+beside the active config. Keep setup text, source paths and measurements out of
+the binary. Refresh changed sources while open; never run the hooks being described.
 Stage paginates quiet desks
 after seven idle coworkers on a page, keeping working, waiting and departing
 coworkers at their assigned seats. This is a presentation rule, not a reducer cap.
@@ -48,7 +56,13 @@ Residents start at their stations; genuine arrivals walk through the door.
 The illustrated cast assigns one named portrait to one matching session; duplicate
 and custom names share no outfit with another current session on any page.
 Keep these leases per stage and the extra fabric colors on visible cels only.
-The trading-floor performers have their own reserved costumes.
+The trading floor has a refreshment counter. Keep its lunch on the existing
+furniture layer. Only idle visual residents can volunteer to walk over;
+the conversation planner combines local cast traits with events in the room.
+Never use task text or a model call to generate office life.
+Keep resident chairs stable on the illustrated clone. A change of seat or
+an interrupted break starts at the last painted point, even after a route
+settles; a resident-to-live handoff transfers location, never session state.
 Illustrated walking is paced in room pixels, not terminal cells. The current
 leg continues at a stroll until the actor visibly reaches the destination,
 even if the underlying simulation is already there. Exits still finish

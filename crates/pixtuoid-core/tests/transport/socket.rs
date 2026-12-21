@@ -11,6 +11,17 @@ use pixtuoid_core::source::hook::HookSocketListener;
 use pixtuoid_core::source::{AgentEvent, Transport};
 
 #[tokio::test]
+async fn codex_tool_completion_is_not_stop() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pixtuoid.sock");
+    let (tx, rx) = mpsc::channel(16);
+    let listener = HookSocketListener::bind(path.clone()).await.unwrap();
+    let task = tokio::spawn(async move { listener.run(tx).await });
+    crate::check_codex_completion(UnixStream::connect(&path).await.unwrap(), rx).await;
+    task.abort();
+}
+
+#[tokio::test]
 async fn listener_parses_line_and_emits_event() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("pixtuoid.sock");

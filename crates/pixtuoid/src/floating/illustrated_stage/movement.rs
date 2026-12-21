@@ -203,6 +203,15 @@ fn at_distance(points: &[Pt], mut d: f64) -> (Pt, Action) {
 }
 
 impl Leg {
+    pub(super) fn resume_at(&mut self, now: SystemTime) {
+        // Slow repaints or a hidden window must not spend seconds of accumulated
+        // walking time in one visible frame. Exits keep their hard deadline.
+        const MAX_ANIMATION_STEP: Duration = Duration::from_millis(300);
+        if let Some(minimum) = now.checked_sub(MAX_ANIMATION_STEP) {
+            self.hold_through(minimum);
+        }
+    }
+
     pub(super) fn hold_through(&mut self, until: SystemTime) {
         self.observed = self.observed.max(until);
     }
@@ -291,6 +300,7 @@ pub(super) fn walk(
     room: Room,
     home: Pt,
     venue_spot: Option<Pt>,
+    previous: Option<Pt>,
     state: State,
     motion: Option<&MotionState>,
     from: Point,
@@ -318,7 +328,7 @@ pub(super) fn walk(
     };
     let leg = routes
         .entry(id)
-        .or_insert_with(|| Leg::new(path(room, start, end), now));
+        .or_insert_with(|| Leg::new(path(room, previous.unwrap_or(start), end), now));
     if leg.end != end {
         *leg = leg.redirect(room, end);
     }
@@ -329,9 +339,15 @@ pub(super) fn settle(
     routes: &mut HashMap<AgentId, Leg>,
     id: AgentId,
     room: Room,
+    previous: Option<Pt>,
     destination: (Pt, Action),
     now: SystemTime,
 ) -> (Pt, Action) {
+    if let Some(start) = previous.filter(|&at| at != destination.0) {
+        routes
+            .entry(id)
+            .or_insert_with(|| Leg::new(path(room, start, destination.0), now));
+    }
     let Some(leg) = routes.get_mut(&id) else {
         return destination;
     };
@@ -373,6 +389,7 @@ mod tests {
             &mut routes,
             id,
             room,
+            None,
             (home, Action::Work),
             turn + elapsed / 2,
         );
@@ -381,7 +398,14 @@ mod tests {
             halfway_back.0,
             at_distance(&out.points, out.travelled / 2.).0
         );
-        let at_desk = settle(&mut routes, id, room, (home, Action::Work), turn + elapsed);
+        let at_desk = settle(
+            &mut routes,
+            id,
+            room,
+            None,
+            (home, Action::Work),
+            turn + elapsed,
+        );
         assert_eq!(at_desk, (home, Action::Work));
         assert!(!routes.contains_key(&id));
     }

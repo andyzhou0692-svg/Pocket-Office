@@ -2,6 +2,9 @@
 //! and floor simulation. The stock window composites registered Waterfront illustrations;
 //! custom sprite packs retain their own pixel painter. All window code stays in the binary.
 
+mod brain_data;
+mod brain_page;
+mod brain_panel;
 mod companion;
 mod geometry;
 mod illustrated;
@@ -10,6 +13,10 @@ mod illustrated_inspector;
 mod illustrated_room;
 mod illustrated_stage;
 pub mod offscreen;
+mod org_chart;
+mod org_data;
+mod org_lineage;
+mod org_panel;
 mod tracking;
 mod waterfront;
 mod waterfront_art;
@@ -172,6 +179,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
     let connected = ConnectedSources::new(connected);
     let socket_path = socket.unwrap_or_else(ClaudeCodeSource::default_socket_path);
     let (presence_tx, presence_rx) = mpsc::unbounded_channel();
+    let org_sessions = codex_source(codex_sessions_root.clone()).sessions_root;
     let sources = rt.block_on(build_source_set(
         socket_path.clone(),
         projects_root,
@@ -283,6 +291,7 @@ fn run_with_view(cfg: RunConfig, view: View) -> Result<()> {
         floor_caps,
         first_run,
         coverage_rx,
+        org_sessions,
     );
     event_loop
         .run_app(&mut app)

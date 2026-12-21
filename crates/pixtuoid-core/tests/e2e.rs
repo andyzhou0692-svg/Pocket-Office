@@ -9,6 +9,62 @@ use pixtuoid_core::state::ActivityState;
 use pixtuoid_core::{AgentEvent, AgentId, Reducer, SceneState, Transport};
 
 #[test]
+fn codex_work_spans_tool_completions_but_not_a_stop() {
+    use pixtuoid_core::source::{
+        codex::{decode_codex_line, SOURCE_NAME},
+        decoder::decode_hook_payload,
+    };
+    use pixtuoid_core::state::reducer::ACTIVE_GRACE_WINDOW;
+    const UUID: &str = "00000000-0000-4000-8000-000000000001";
+    let mut scene = SceneState::uniform(1);
+    let mut reducer = Reducer::new();
+    let id = AgentId::from_parts(SOURCE_NAME, UUID);
+    let mut now = SystemTime::UNIX_EPOCH;
+    let mut hook = |event: &str| {
+        if event == "task_started" {
+            let turn = serde_json::json!({"type":"event_msg","payload":{"type":"task_started"}});
+            for event in
+                decode_codex_line(&format!("rollout-{UUID}.jsonl"), SOURCE_NAME, turn).unwrap()
+            {
+                reducer.apply(&mut scene, event, now, Transport::Jsonl);
+            }
+            return scene.agents[&id].state.clone();
+        }
+        let mut value = serde_json::json!({
+            "session_id": UUID, "_pixtuoid_source": SOURCE_NAME,
+            "hook_event_name": event, "cwd": "/repo"
+        });
+        if event.ends_with("ToolUse") {
+            value["tool_name"] = "Shell".into();
+            value["tool_use_id"] = "one".into();
+        }
+        for event in decode_hook_payload(value).unwrap() {
+            reducer.apply(&mut scene, event, now, Transport::Hook);
+        }
+        now += ACTIVE_GRACE_WINDOW + Duration::from_secs(1);
+        reducer.tick(&mut scene, now);
+        scene.agents[&id].state.clone()
+    };
+    hook("UserPromptSubmit");
+    hook("PreToolUse");
+    assert!(
+        matches!(hook("PostToolUse"), ActivityState::Idle),
+        "without turn evidence a completed tool cannot stay active forever"
+    );
+    hook("task_started");
+    hook("PreToolUse");
+    assert!(matches!(
+        hook("PostToolUse"),
+        ActivityState::Active {
+            detail: None,
+            tool_use_id: None,
+            ..
+        }
+    ));
+    assert!(matches!(hook("Stop"), ActivityState::Idle));
+}
+
+#[test]
 fn scripted_timeline_drives_scene_through_states() {
     let mut scene = SceneState::uniform(4);
     let mut reducer = Reducer::new();

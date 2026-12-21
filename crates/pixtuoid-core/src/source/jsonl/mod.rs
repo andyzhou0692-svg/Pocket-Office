@@ -84,9 +84,13 @@ struct SourceDecoders {
     path_filter: PathFilter,
 }
 
+type SkippedAppends = Mutex<HashMap<PathBuf, std::ops::Range<u64>>>;
+
 /// Shared per-run watch state, borrowed by the scan/walk helpers.
 #[derive(Clone, Copy)]
 struct WatchCtx<'a> {
+    /// Oversized append ranges whose ordinary starts were not decoded.
+    skipped: Option<&'a SkippedAppends>,
     source: &'a Arc<str>,
     cursors: &'a Arc<Mutex<HashMap<PathBuf, u64>>>,
     /// First-sight claims: path → claim-held. `true` = the registration pair
@@ -103,13 +107,23 @@ struct WatchCtx<'a> {
     /// so every path that can first-see a file gates identically (see #85).
     window: Duration,
     /// Most recent liveness-probe snapshot (session ids in `IdDeriver` space).
-    /// Refreshed once per scan pass (initial seed / 250ms rescan / 60s poll);
+    /// Refreshed per scan pass and after a batch of Codex appends;
     /// notify-driven single-file walks reuse it — seconds of staleness is fine
     /// because the probe is ADDITIVE-ONLY (it can only admit, never gate).
     /// Second writer: `emit_session_exit` purges a confirmed-dead id, so a
     /// probe-failure pass can't re-admit a session the exit rung just ended.
     live: &'a Arc<Mutex<HashSet<String>>>,
 }
+
+/// Both positions matter: a new offset can just be token counts appended to
+/// an old turn after its Stop. Only a newer start may release that fence.
+pub(crate) struct TurnEvidence {
+    pub(crate) path: PathBuf,
+    pub(crate) start: u64,
+    pub(crate) offset: u64,
+}
+
+type VerifiedTurns = Arc<dyn Fn() -> Vec<TurnEvidence> + Send + Sync>;
 
 pub struct JsonlWatcher {
     root: PathBuf,
@@ -121,6 +135,7 @@ pub struct JsonlWatcher {
     id_derive: IdDeriver,
     path_filter: PathFilter,
     liveness_probe: Option<LivenessProbe>,
+    verified_turns: Option<VerifiedTurns>,
     poll_interval: Duration,
     negative_vouch_min_span: Duration,
     child_end_unclaims: Option<ChildEndUnclaims>,
@@ -162,6 +177,7 @@ impl JsonlWatcher {
             id_derive: default_id_from_path,
             path_filter: accept_all_paths,
             liveness_probe: None,
+            verified_turns: None,
             poll_interval: DEFAULT_POLL_INTERVAL,
             negative_vouch_min_span: NEGATIVE_VOUCH_MIN_SPAN,
             child_end_unclaims: None,
@@ -212,6 +228,11 @@ impl JsonlWatcher {
         self
     }
 
+    pub(crate) fn with_verified_turns(mut self, turns: VerifiedTurns) -> Self {
+        self.verified_turns = Some(turns);
+        self
+    }
+
     /// Attach the #246 child-end un-claim side-channel (see
     /// [`ChildEndUnclaims`]). The watcher becomes the CONSUMER: on each pass
     /// it drains the handle's ids that match its own claimed transcripts and
@@ -256,7 +277,50 @@ impl JsonlWatcher {
         }
         scan_root(&self.root, decoders, ctx, root_health).await;
         if healthy {
+            self.emit_verified_turns(ctx, decoders).await;
             emit_proof_of_life(ctx.live, ctx.source, ctx.tx).await;
+        }
+    }
+
+    async fn emit_verified_turns(&self, ctx: &WatchCtx<'_>, decoders: SourceDecoders) {
+        if let Some(verified) = &self.verified_turns {
+            for TurnEvidence {
+                path,
+                start,
+                offset,
+            } in verified()
+            {
+                // A completion may have arrived between the probe and
+                // scan. A child may also have been released in that gap.
+                if ctx.seen.lock().await.get(&path) != Some(&true)
+                    || ctx.cursors.lock().await.get(&path) != Some(&offset)
+                {
+                    continue;
+                }
+                let key = (decoders.id_derive)(&path);
+                if ctx.live.lock().await.contains(&key) {
+                    let fresh_start = if let Some(skipped) = ctx.skipped {
+                        skipped
+                            .lock()
+                            .await
+                            .remove(&path)
+                            .is_some_and(|span| span.contains(&start))
+                    } else {
+                        false
+                    };
+                    let agent_id = crate::AgentId::from_parts(ctx.source, &key);
+                    let _ = ctx
+                        .tx
+                        .send((
+                            crate::source::Transport::Jsonl,
+                            crate::AgentEvent::VerifiedRunningTurn {
+                                agent_id,
+                                fresh_start,
+                            },
+                        ))
+                        .await;
+                }
+            }
         }
     }
 
@@ -273,6 +337,10 @@ impl JsonlWatcher {
             );
         }
         let cursors: Arc<Mutex<HashMap<PathBuf, u64>>> = Arc::new(Mutex::new(HashMap::new()));
+        let skipped = self
+            .verified_turns
+            .as_ref()
+            .map(|_| Mutex::new(HashMap::new()));
         let seen_sessions: Arc<Mutex<HashMap<PathBuf, bool>>> =
             Arc::new(Mutex::new(HashMap::new()));
         // Refreshed once per scan pass (the initial seed below, then the
@@ -378,6 +446,7 @@ impl JsonlWatcher {
         // owned the gate and `walk_jsonl` had none — the divergence behind #85.)
         {
             let ctx = WatchCtx {
+                skipped: skipped.as_ref(),
                 source: &source_arc,
                 cursors: &cursors,
                 seen: &seen_sessions,
@@ -417,9 +486,16 @@ impl JsonlWatcher {
         // above already scanned, so consume it.
         poll.tick().await;
 
+        // Batch new writes, not reads. A refresh only checks open descriptors;
+        // it never rescans the sessions tree or waits for a lull in tool traffic.
+        const TURN_PROBE_DELAY: Duration = Duration::from_secs(1);
+        let reprobe = tokio::time::sleep(TURN_PROBE_DELAY);
+        tokio::pin!(reprobe);
+        let mut pending = false;
         loop {
             let source_arc = source_arc.clone();
             let ctx = WatchCtx {
+                skipped: skipped.as_ref(),
                 source: &source_arc,
                 cursors: &cursors,
                 seen: &seen_sessions,
@@ -435,7 +511,26 @@ impl JsonlWatcher {
                     // before turn N+1 — instead of waiting out the 60s poll
                     // while turn-N+1 bytes stream past as unknown-id no-ops.
                     drain_child_end_unclaims(unclaims.as_ref(), decoders, &ctx).await;
+                    let watch = self.verified_turns.is_some() && !pending;
+                    let before = if watch {
+                        ctx.cursors.lock().await.get(&path).copied()
+                    } else {
+                        None
+                    };
                     walk_jsonl(&path, decoders, &ctx).await;
+                    if watch && before != ctx.cursors.lock().await.get(&path).copied() {
+                        pending = true;
+                        reprobe.as_mut().reset(tokio::time::Instant::now() + TURN_PROBE_DELAY);
+                    }
+                }
+                _ = &mut reprobe, if pending => {
+                    pending = false;
+                    if refresh_probe_snapshot(
+                        self.liveness_probe.as_ref(), &mut vouch, &mut pid_bindings,
+                        exit_watch.as_ref(), decoders, &ctx,
+                    ).await {
+                        self.emit_verified_turns(&ctx, decoders).await;
+                    }
                 }
                 _ = &mut rescan_delay, if !rescan_done => {
                     rescan_done = true;

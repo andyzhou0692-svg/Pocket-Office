@@ -54,6 +54,12 @@ This opens the illustrated office fullscreen on the trading floor. On a Mac, swi
 
 Press **O** in the illustrated office, or click **O popup**, to open Vivian’s always-on-top window. It names the people working across all floors. Vivian raises her hand if anyone is waiting for you; she sleeps when the connected office is idle. **A** shows who’s waiting and any reported approvals. **P** edits your pin, and **F** controls a personal focus timer. The timer doesn’t change anyone’s work status. Press **O** to return to the office, or Enter to save if you’re typing a pin.
 
+Click **Org chart** or press **G** in either window to see your team with office portraits. A small robot marks an actual spawned helper. Select a person to see their scope, workflows and live session tree; closing the chart returns you to the window you opened it from. Your standing team is an optional [local profile](docs/CONFIGURATION.md#org-chart).
+
+Press **B** in the office or companion for the [Second Brain field guide](docs/CONFIGURATION.md#second-brain-field-guide). It reads the setup notes you choose and picks up edits while open.
+
+The office follows Codex turns across individual tool calls. A waiting session still takes priority. Idle coworkers can chat or stop for pizza; ordinary office life uses no AI calls. The [optional on-device dialogue experiment](docs/CONFIGURATION.md#local-dialogue-experiment) is a separate Mac program.
+
 On your first launch, close the graphical window before opening `pocket-office run`. Press `s` to connect the agent tools you use, quit with `q`, then reopen `pocket-office`. The terminal and graphical offices use the same local connection, so run one at a time. Your existing connections and names carry over. `pocket-office floating` also opens the graphical office.
 
 For the **Waterfront Studio** floating theme, run `pocket-office waterfront`.
