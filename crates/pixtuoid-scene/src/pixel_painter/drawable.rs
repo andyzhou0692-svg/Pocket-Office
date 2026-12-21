@@ -810,6 +810,9 @@ pub(super) fn paint_drawable(
                 let px = pos.x.saturating_sub(f.width() / 2);
                 let py = pos.y.saturating_sub(f.height() / 2);
                 blit_frame(f, px, py, buf);
+                if *kind == crate::layout::PodDecor::TradingVelcroTarget {
+                    super::trading_event::paint_trading_lunch(buf, *pos, now);
+                }
             }
         }
         DrawableKind::FloorLamp { pos } => {

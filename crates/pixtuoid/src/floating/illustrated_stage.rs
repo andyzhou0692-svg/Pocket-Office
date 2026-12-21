@@ -18,6 +18,8 @@ use std::time::{Duration, SystemTime};
 
 mod corgi;
 pub(super) use corgi::CorgiPose;
+#[cfg(test)]
+mod continuity;
 mod desk_chat;
 mod looks;
 mod movement;
@@ -58,7 +60,7 @@ pub(super) struct Actor {
     pub action: Action,
     pub state: State,
     pub resident: bool,
-    pub speech: Option<&'static str>,
+    pub speech: Option<std::borrow::Cow<'static, str>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,9 +143,20 @@ struct PageEngine {
     desk_chat: desk_chat::DeskChat,
     venue_lines: Vec<venue_chat::Line>,
     routes: HashMap<AgentId, movement::Leg>,
+    // A route ends when someone sits or reaches a venue. Their last painted
+    // position must outlive the route until they leave this page.
+    positions: HashMap<AgentId, Position>,
     // Preserve each visitor's position from walk-out through return; a new arrival
     // must not push a speaker sideways in the middle of a line.
     visits: HashMap<AgentId, (Pt, Pt)>,
+}
+
+#[derive(Clone, Copy)]
+struct Position {
+    generation: SystemTime,
+    look: Look,
+    resident: bool,
+    at: Pt,
 }
 
 fn destination(room: Room, motion: &MotionState) -> Option<Pt> {
@@ -206,6 +219,7 @@ fn visiting_spot(room: Room, base: Pt, occupied: &HashMap<AgentId, (Pt, Pt)>) ->
 
 pub(super) struct Stage {
     cast: VisualCoworkers,
+    resident_chairs: HashMap<AgentId, GlobalDeskIndex>,
     looks: looks::Looks,
     opened_at: Option<SystemTime>,
     pack: Pack,
@@ -216,9 +230,14 @@ pub(super) struct Stage {
 }
 
 impl Stage {
+    pub(super) fn look(&self, id: AgentId) -> Option<Look> {
+        self.looks.get(id)
+    }
+
     pub(super) fn new(names: BTreeMap<String, String>, pets: Vec<Pet>, pack: Pack) -> Self {
         Self {
             cast: VisualCoworkers::new(names),
+            resident_chairs: HashMap::new(),
             looks: Default::default(),
             opened_at: None,
             pack,
@@ -247,6 +266,37 @@ impl Stage {
         Some((floor, self.views[to].1))
     }
 
+    fn keep_resident_chairs(&mut self, raw: &SceneState, full: &mut SceneState) {
+        // The shared cast fills the first free desks anew each tick. Only
+        // permute its synthetic occupants; every live desk stays authoritative.
+        let residents: BTreeMap<_, _> = full
+            .agents
+            .iter()
+            .filter(|(id, _)| !raw.agents.contains_key(id))
+            .map(|(&id, s)| (s.desk_index, id))
+            .collect();
+        let mut available: std::collections::BTreeSet<_> = residents.keys().copied().collect();
+        self.resident_chairs.retain(|id, chair| {
+            !raw.agents.contains_key(id) && full.agents.contains_key(id) && available.remove(chair)
+        });
+        for (&initial, &id) in &residents {
+            let chair = *self.resident_chairs.entry(id).or_insert_with(|| {
+                if available.remove(&initial) {
+                    initial
+                } else {
+                    available
+                        .pop_first()
+                        .expect("one free seat per remaining resident")
+                }
+            });
+            let floor = full.floor_of(chair);
+            if let Some(s) = full.agents.get_mut(&id) {
+                s.desk_index = chair;
+                s.floor_idx = floor;
+            }
+        }
+    }
+
     pub(super) fn frame(&mut self, raw: &SceneState, now: SystemTime, theme: &Theme) -> StageFrame {
         let opened = *self.opened_at.get_or_insert(now);
         let already_here = opened
@@ -267,6 +317,7 @@ impl Stage {
             raw.agents.contains_key(id)
                 || !canonical(&s.label).is_some_and(|name| present.contains(name))
         });
+        self.keep_resident_chairs(raw, &mut full);
         for (&id, display) in &mut full.agents {
             if !raw.is_live_generation(id, display.created_at) {
                 // A resident was already in the building when the view opened:
@@ -388,7 +439,23 @@ impl Stage {
         let meta = FloorMeta::for_display_floor(*floor, ops);
         let mut pets = self.pets_on_floor(room, &full, *floor, *page, now);
         let engine = self.engines.entry(self.current).or_default();
-        engine.routes.retain(|id, _| scene.agents.contains_key(id));
+        let mut handoffs = HashMap::new();
+        engine.positions.retain(|id, p| {
+            if scene
+                .agents
+                .get(id)
+                .is_some_and(|s| s.created_at == p.generation)
+            {
+                return true;
+            }
+            if let Look::Named(name) = p.look {
+                handoffs.insert(name, *p);
+            }
+            false
+        });
+        engine
+            .routes
+            .retain(|id, _| engine.positions.contains_key(id));
         // Camera-independent simulation viewport with enough ordinary office
         // geometry for eight stations, even in a thumbnail-sized native window.
         const ENGINE_SIZE: (u16, u16) = (240, 160);
@@ -405,6 +472,11 @@ impl Stage {
             engine
                 .sim
                 .observe_with_theme(scene, &self.pack, ENGINE_SIZE, sim_meta, now, theme);
+        let trading_event = if *role == DisplayFloorRole::Trading && *page == 0 {
+            pixtuoid_scene::pixel_painter::trading_event_phase(now)
+        } else {
+            pixtuoid_scene::pixel_painter::TradingEventPhase::Inactive
+        };
         let mut actors = Vec::new();
         if let Some(sim) = sim {
             let motions = &engine.sim.floor.ctx.motion;
@@ -418,6 +490,7 @@ impl Stage {
                 let home = room.stations()[desk].feet();
                 let pose = sim.poses.get(&id).copied().flatten();
                 if pose.is_none() && slot.exiting_at.is_some() {
+                    engine.positions.remove(&id);
                     continue;
                 }
                 let resident = !raw
@@ -435,6 +508,24 @@ impl Stage {
                         ActivityState::Idle => State::Idle,
                     }
                 };
+                let look = self
+                    .looks
+                    .get(id)
+                    .unwrap_or_else(|| Look::from(slot.label.as_ref()));
+                // A live assignment may take over its resident's portrait (and
+                // vice versa). Transfer only the on-screen point, never state,
+                // routes, or identity between two real sessions.
+                let previous = engine
+                    .positions
+                    .get(&id)
+                    .or_else(|| match look {
+                        Look::Named(name) => handoffs.get(name).filter(|p| p.resident != resident),
+                        _ => None,
+                    })
+                    .map(|p| p.at);
+                if let Some(leg) = engine.routes.get_mut(&id) {
+                    leg.resume_at(now);
+                }
                 if state == State::Idle {
                     if let (Some(leg), Some(until)) =
                         (engine.routes.get_mut(&id), engine.corgi.held_until(id, now))
@@ -456,7 +547,20 @@ impl Stage {
                         spot
                     }
                 });
-                let (at, action) = if let Some(Pose::Walking {
+                let lunch_stop = engine
+                    .desk_chat
+                    .lunch_stop(trading_event, id)
+                    .filter(|_| resident && state == State::Idle);
+                let (at, action) = if let Some(stop) = lunch_stop {
+                    movement::settle(
+                        &mut engine.routes,
+                        id,
+                        room,
+                        previous,
+                        (stop, Action::Stand),
+                        now,
+                    )
+                } else if let Some(Pose::Walking {
                     from, to, t_x1000, ..
                 }) = pose
                 {
@@ -466,6 +570,7 @@ impl Stage {
                         room,
                         home,
                         venue_spot,
+                        previous,
                         state,
                         motion,
                         from,
@@ -501,26 +606,43 @@ impl Stage {
                         }
                         _ => (home, Action::Sit),
                     };
-                    movement::settle(&mut engine.routes, id, room, destination, now)
+                    movement::settle(&mut engine.routes, id, room, previous, destination, now)
                 };
+                engine.positions.insert(
+                    id,
+                    Position {
+                        generation: slot.created_at,
+                        look,
+                        resident,
+                        at,
+                    },
+                );
                 actors.push(Actor {
                     id,
-                    look: self
-                        .looks
-                        .get(id)
-                        .unwrap_or_else(|| Look::from(slot.label.as_ref())),
+                    look,
                     label: slot.label.to_string(),
                     desk,
                     at,
                     action,
                     state,
                     resident,
-                    speech: resolved.and_then(|p| p.speech),
+                    speech: resolved
+                        .and_then(|p| p.speech)
+                        .map(std::borrow::Cow::Borrowed),
                 });
             }
         }
         engine.retain_conversations_in_earshot(&mut actors, now);
+        let lunch = !matches!(
+            trading_event,
+            pixtuoid_scene::pixel_painter::TradingEventPhase::Inactive
+        );
+        let dog = pets
+            .iter()
+            .any(|p| p.kind == StagePetKind::Dog && !p.moving);
+        engine.desk_chat.observe_room(lunch, dog);
         engine.desk_chat.update(&mut actors, room, now, theme);
+        engine.desk_chat.invite(&actors, trading_event, now);
         if let Some(dog) = pets.iter_mut().find(|p| p.kind == StagePetKind::Dog) {
             engine.corgi.encounter(
                 dog,
@@ -532,11 +654,7 @@ impl Stage {
         actors.sort_by_key(|a| (a.at.y, a.id));
         StageFrame {
             role: *role,
-            trading_event: if *role == DisplayFloorRole::Trading && *page == 0 {
-                pixtuoid_scene::pixel_painter::trading_event_phase(now)
-            } else {
-                pixtuoid_scene::pixel_painter::TradingEventPhase::Inactive
-            },
+            trading_event,
             floor: *floor,
             floors: nf,
             page: *page,

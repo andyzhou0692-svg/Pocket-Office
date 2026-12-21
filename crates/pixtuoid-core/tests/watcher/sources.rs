@@ -58,11 +58,15 @@ async fn codex_source_run_emits_events_from_rollout() {
     let mut got_activity = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
-        if let Ok(Some((_, AgentEvent::ActivityStart { .. }))) =
+        if let Ok(Some((transport, event))) =
             tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
         {
-            got_activity = true;
-            break;
+            assert_eq!(transport, Transport::Jsonl);
+            assert!(!matches!(event, AgentEvent::VerifiedRunningTurn { .. }));
+            if matches!(event, AgentEvent::ActivityStart { .. }) {
+                got_activity = true;
+                break;
+            }
         }
     }
     assert!(

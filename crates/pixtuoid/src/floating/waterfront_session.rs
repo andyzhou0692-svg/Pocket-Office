@@ -342,6 +342,22 @@ fn locate(dir: &Path, ids: &BTreeSet<String>, out: &mut BTreeMap<String, PathBuf
     }
 }
 
+pub(super) fn read_rollout_header<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    const MAX_HEADER: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    BufReader::new(File::open(path).ok()?.take(MAX_HEADER))
+        .read_until(b'\n', &mut bytes)
+        .ok()?;
+    if bytes.last() != Some(&b'\n') {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub(super) fn is_root_source(source: &serde_json::Value) -> bool {
+    matches!(source.as_str(), Some("cli" | "vscode" | "exec" | "mcp"))
+}
+
 // Outer None means not published yet; cache only a conclusive role.
 fn root_alias(path: &Path, id: &str) -> Option<Option<String>> {
     #[derive(Deserialize)]
@@ -355,23 +371,9 @@ fn root_alias(path: &Path, id: &str) -> Option<Option<String>> {
         source: serde_json::Value,
         cwd: PathBuf,
     }
-    const MAX_HEADER: u64 = 1024 * 1024;
-    let mut bytes = Vec::new();
-    BufReader::new(File::open(path).ok()?.take(MAX_HEADER))
-        .read_until(b'\n', &mut bytes)
-        .ok()?;
-    if bytes.last() != Some(&b'\n') {
-        return None;
-    }
-    let h: Header = serde_json::from_slice(&bytes).ok()?;
+    let h: Header = read_rollout_header(path)?;
     // Unknown wire roles and both subagent forms (thread_spawn AND other) fail closed.
-    if h.r#type != "session_meta"
-        || h.payload.id != id
-        || !matches!(
-            h.payload.source.as_str(),
-            Some("cli" | "vscode" | "exec" | "mcp")
-        )
-    {
+    if h.r#type != "session_meta" || h.payload.id != id || !is_root_source(&h.payload.source) {
         return Some(None);
     }
     Some(Some(derive_codex_label(path, SOURCE_NAME, &h.payload.cwd)))

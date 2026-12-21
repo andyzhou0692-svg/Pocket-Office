@@ -94,7 +94,7 @@ fn from_note(
         mods: ModifiersState::empty(),
         pointer: None,
         preedit: String::new(),
-        back: false,
+        destination: None,
     }
 }
 
@@ -185,7 +185,14 @@ pub(in crate::floating) struct Host {
     mods: ModifiersState,
     pointer: Option<PhysicalPosition<f64>>,
     preedit: String,
-    back: bool,
+    destination: Option<Destination>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::floating) enum Destination {
+    Office,
+    OrgChart,
+    Brain,
 }
 
 fn merge(claude: &Status, mut codex: Vec<super::approvals::Request>) -> Status {
@@ -227,8 +234,8 @@ impl Host {
         self.last_visual_tick = None;
     }
 
-    pub(in crate::floating) fn take_back(&mut self) -> bool {
-        std::mem::take(&mut self.back)
+    pub(in crate::floating) fn take_destination(&mut self) -> Option<Destination> {
+        self.destination.take()
     }
 
     pub(in crate::floating) fn poll_hidden_relay(&mut self, now: Instant) {
@@ -300,7 +307,9 @@ impl Host {
     }
     fn act(&mut self, action: Hit) {
         match action {
-            Hit::Office => self.back = true,
+            Hit::Office => self.destination = Some(Destination::Office),
+            Hit::OrgChart => self.destination = Some(Destination::OrgChart),
+            Hit::Brain => self.destination = Some(Destination::Brain),
             Hit::Details | Hit::Back => self.model.toggle_details(),
             Hit::Pin => {
                 self.model.start_edit();
@@ -350,6 +359,14 @@ impl Host {
                 _ => {}
             }
         } else if !repeat {
+            if matches!(key, Key::Character("b" | "B")) {
+                self.act(Hit::Brain);
+                return false;
+            }
+            if matches!(key, Key::Character("g" | "G")) {
+                self.act(Hit::OrgChart);
+                return false;
+            }
             if matches!(key, Key::Character("o" | "O")) {
                 self.act(Hit::Office);
                 return false;
@@ -670,23 +687,63 @@ mod tests {
         assert!(matches!(timer, model::Timer::Running { .. }));
         assert!(!host.key(Key::Character("p"), None, false));
         assert!(!host.key(Key::Character("o"), Some("o"), false));
-        assert!(!host.take_back(), "typing in a note never switches views");
+        assert_eq!(
+            host.take_destination(),
+            None,
+            "typing in a note never switches views"
+        );
         assert!(!host.key(Key::Named(NamedKey::Enter), None, false));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "Savedo");
         assert!(!host.key(Key::Character("O"), None, true));
-        assert!(!host.take_back(), "holding the shortcut cannot bounce back");
+        assert_eq!(
+            host.take_destination(),
+            None,
+            "holding the shortcut cannot bounce back"
+        );
         assert!(!host.key(Key::Character("O"), None, false));
-        assert!(host.take_back());
+        assert_eq!(host.take_destination(), Some(Destination::Office));
         host.hide();
         assert_eq!(host.model.timer, timer);
         assert_eq!(host.model.pin, "Savedo");
-        assert!(!host.take_back());
+        assert_eq!(host.take_destination(), None);
         let clicked = paint::hit(&host.model, SIZE.0 * 2, SIZE.1 * 2, (640., 30.)).unwrap();
         host.act(clicked);
-        assert!(
-            host.take_back(),
+        assert_eq!(
+            host.take_destination(),
+            Some(Destination::Office),
             "the Retina button takes the same path as O"
         );
+    }
+    #[test]
+    fn chart_button_and_shortcut_request_the_chart_without_changing_the_pin_or_timer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = fixture_host(dir.path().join("pin"), None);
+        host.key(Key::Character("g"), None, true);
+        assert_eq!(host.take_destination(), None);
+        host.key(Key::Character("p"), None, false);
+        host.key(Key::Character("g"), Some("g"), false);
+        assert_eq!(host.take_destination(), None);
+        host.key(Key::Named(NamedKey::Escape), None, false);
+        host.key(Key::Character("g"), None, false);
+        assert_eq!(host.take_destination(), Some(Destination::OrgChart));
+        let target = paint::hit(&host.model, SIZE.0 * 2, SIZE.1 * 2, (401., 30.)).unwrap();
+        host.act(target);
+        assert_eq!(host.take_destination(), Some(Destination::OrgChart));
+        assert_eq!(host.take_destination(), None);
+    }
+    #[test]
+    fn brain_shortcut_and_button_open_the_guide_but_typing_in_a_pin_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = fixture_host(dir.path().join("pin"), None);
+        host.key(Key::Character("p"), None, false);
+        host.key(Key::Character("b"), Some("b"), false);
+        assert_eq!(host.take_destination(), None);
+        host.key(Key::Named(NamedKey::Escape), None, false);
+        host.key(Key::Character("b"), None, false);
+        assert_eq!(host.take_destination(), Some(Destination::Brain));
+        let target = paint::hit(&host.model, SIZE.0 * 2, SIZE.1 * 2, (660., 254.)).unwrap();
+        host.act(target);
+        assert_eq!(host.take_destination(), Some(Destination::Brain));
     }
     #[test]
     fn unavailable_feed_never_appears_clear() {

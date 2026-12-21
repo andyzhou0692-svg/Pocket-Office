@@ -15,6 +15,69 @@ use crate::source::registry::cwd_extractor_for;
 use crate::source::{AgentEvent, Transport};
 use crate::AgentId;
 
+#[tokio::test]
+async fn verified_turn_detected_on_append_after_both_startup_scans() {
+    // Native FSEvents delivery is unavailable under the test sandbox.
+    force_polling_backend_for_tests(Duration::from_millis(50));
+    use crate::source::codex::{codex_id_from_path, decode_codex_line, derive_codex_label};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let id = "00000000-0000-4000-8000-000000000001";
+    let path = root.join(format!("rollout-2026-06-10T08-00-00-{id}.jsonl"));
+    let probe = path.clone();
+    let watcher = JsonlWatcher::new(
+        root,
+        "codex".into(),
+        decode_codex_line,
+        derive_codex_label,
+        |_| false,
+    )
+    .with_id_deriver(codex_id_from_path)
+    .with_liveness_probe(Arc::new(move || {
+        let mut snap = ProbeSnapshot::default();
+        if probe.exists() {
+            snap.pid_of.insert(id.to_owned(), std::process::id() as i32);
+        }
+        Some(snap)
+    }))
+    .with_verified_turns(Arc::new({
+        let path = path.clone();
+        move || {
+            std::fs::metadata(&path)
+                .map(|m| {
+                    vec![TurnEvidence {
+                        path: path.clone(),
+                        start: 0,
+                        offset: m.len(),
+                    }]
+                })
+                .unwrap_or_default()
+        }
+    }));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let worker = tokio::spawn(watcher.run(tx));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    std::fs::write(
+        &path,
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
+    )
+    .unwrap();
+    let verified = tokio::time::timeout(Duration::from_secs(6), async {
+        while let Some((_, event)) = rx.recv().await {
+            if let AgentEvent::VerifiedRunningTurn { agent_id, .. } = event {
+                return Some(agent_id);
+            }
+        }
+        None
+    })
+    .await;
+    worker.abort();
+    assert_eq!(
+        verified.ok().flatten(),
+        Some(AgentId::from_parts("codex", id))
+    );
+}
+
 #[test]
 fn unbind_session_drops_only_emptied_pid_entries() {
     let mut bindings: HashMap<i32, HashSet<String>> = HashMap::new();
@@ -46,6 +109,7 @@ async fn refresh_probe_snapshot_migrates_a_rebound_id_between_pids() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -94,6 +158,7 @@ async fn forget_disarms_a_pending_negative_vouch_confirmation() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -335,6 +400,7 @@ async fn walk_once_with(
     };
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors,
         seen,
@@ -373,6 +439,7 @@ async fn walk_once_live(
         path_filter: accept_all_paths,
     };
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors,
         seen,
@@ -484,6 +551,7 @@ async fn walk_jsonl_honors_the_path_filter() {
         path_filter: skip_full,
     };
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -688,6 +756,7 @@ async fn session_exit_drains_pending_bytes_so_a_straggler_walk_cannot_resurrect(
     };
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -772,6 +841,7 @@ async fn session_exit_purges_live_so_a_probe_failure_pass_cannot_revouch() {
         path_filter: accept_all_paths,
     };
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -888,6 +958,7 @@ async fn child_end_unclaim_drains_stragglers_then_releases_without_session_end()
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -969,6 +1040,7 @@ async fn released_claim_is_not_revouched_into_a_full_replay() {
     // The FD probe still vouches the open rollout of the live child.
     let live: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::from([id.clone()])));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -1023,6 +1095,7 @@ async fn unclaim_for_foreign_id_stays_pending_and_leaves_local_claims_alone() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -1101,6 +1174,7 @@ async fn child_end_unclaim_releases_only_the_matched_ids_own_path() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -1258,6 +1332,7 @@ async fn known_oversized_tail_emits_session_end_if_the_skipped_span_ended() {
     };
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -1554,6 +1629,7 @@ async fn scan_pass_re_vouches_a_transiently_gated_live_file() {
         path_filter: accept_all_paths,
     };
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -2212,6 +2288,7 @@ async fn walk_refuses_symlinked_entries() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -2287,6 +2364,7 @@ async fn session_exit_parks_truncated_transcript_so_a_straggler_walk_cannot_resu
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -2382,6 +2460,7 @@ async fn child_end_unclaim_parks_truncated_transcript_before_release() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -2447,6 +2526,7 @@ async fn park_if_truncated_below_cursor_lands_exactly_at_new_eof() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -2485,6 +2565,7 @@ async fn scan_root_on_unreadable_root_latches_failure_and_emits_nothing() {
     let source: Arc<str> = Arc::from("test");
     let live = Arc::new(Mutex::new(HashSet::new()));
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -2530,6 +2611,7 @@ async fn scan_root_recovers_after_a_failed_root_reports_success_once() {
         .unwrap();
 
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,
@@ -2897,6 +2979,7 @@ async fn revouch_pass_prunes_deleted_files_from_cursors() {
         path_filter: accept_all_paths,
     };
     let ctx = WatchCtx {
+        skipped: None,
         source: &source,
         cursors: &cursors,
         seen: &seen,

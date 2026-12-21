@@ -27,9 +27,18 @@ const RAIL_SHORTCUT_X: i32 = NAV_WIDTH + 12;
 const RAIL_SHORTCUT_FONT: f32 = 16.;
 const PANEL_SHORTCUTS: &str = "Tab agents · S skills · Shift+S chats · ";
 const POPUP_SHORTCUT: &str = "O popup";
+const ORG_SHORTCUT: &str = "G Org chart";
+const BRAIN_SHORTCUT: &str = "B 2nd brain";
+const CONTROL_GAP: i32 = 18;
 
 fn popup_label_x() -> i32 {
     RAIL_SHORTCUT_X + aa_text::text_width(PANEL_SHORTCUTS, RAIL_SHORTCUT_FONT)
+}
+fn org_label_x() -> i32 {
+    popup_label_x() + aa_text::text_width(POPUP_SHORTCUT, RAIL_SHORTCUT_FONT) + CONTROL_GAP
+}
+fn brain_label_x() -> i32 {
+    org_label_x() + aa_text::text_width(ORG_SHORTCUT, RAIL_SHORTCUT_FONT) + CONTROL_GAP
 }
 const SETUP_HINT: &str = "To connect your tools, close this window and run: pocket-office run";
 const SETUP_FONT: f32 = 19.;
@@ -304,7 +313,9 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             contact: true,
         });
     }
-    morale::add_cast(&mut layers, frame.trading_event)?;
+    if room == Room::Trading {
+        morale::add_refreshments(&mut layers, frame.trading_event)?;
+    }
     layers.sort_by_key(|l| l.depth);
     for layer in layers {
         layer.paint(&mut bg);
@@ -350,9 +361,25 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             elevator_button(frame.page + 1 < frame.pages),
         );
     }
+    paint_text(
+        &mut bg,
+        ORG_SHORTCUT,
+        org_label_x(),
+        y + (RAIL / 2) as i32,
+        RAIL_SHORTCUT_FONT,
+        BRASS,
+    );
+    paint_text(
+        &mut bg,
+        BRAIN_SHORTCUT,
+        brain_label_x(),
+        y + (RAIL / 2) as i32,
+        RAIL_SHORTCUT_FONT,
+        BRASS,
+    );
     if first_run {
         let x = (SIZE.0 as i32 - aa_text::text_width(SETUP_HINT, SETUP_FONT)) / 2;
-        paint_text(&mut bg, SETUP_HINT, x, y + 11, SETUP_FONT, PAPER);
+        paint_text(&mut bg, SETUP_HINT, x, y + 2, SETUP_FONT, PAPER);
         return Ok(bg);
     }
     let extra = if frame.pages > 1 {
@@ -367,7 +394,7 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
         frame.floors,
         extra
     );
-    paint_text(&mut bg, &nav, NAV_WIDTH + 12, y + 2, 20., PAPER);
+    paint_text(&mut bg, &nav, RAIL_SHORTCUT_X, y + 2, 20., PAPER);
     paint_text(
         &mut bg,
         PANEL_SHORTCUTS,
@@ -397,17 +424,30 @@ pub(super) fn render(frame: &StageFrame, tick: u64, first_run: bool) -> Result<R
             if residents == 1 { "" } else { "s" }
         )
     };
-    let space = SIZE.0 as i32 - NAV_WIDTH * 2 - aa_text::text_width(&nav, 20.) - 62;
+    const STATUS_PADDING: i32 = 22;
+    const STATUS_FONT: f32 = 17.;
+    let status_edge = SIZE.0 as i32 - NAV_WIDTH - STATUS_PADDING;
+    let space = status_edge
+        - brain_label_x()
+        - aa_text::text_width(BRAIN_SHORTCUT, RAIL_SHORTCUT_FONT)
+        - CONTROL_GAP;
     let mut short = String::new();
     for c in status.chars().take(96) {
         short.push(c);
-        if aa_text::text_width(&short, 17.) > space {
+        if aa_text::text_width(&short, STATUS_FONT) > space {
             short.pop();
             break;
         }
     }
-    let left = SIZE.0 as i32 - NAV_WIDTH - 22 - aa_text::text_width(&short, 17.);
-    paint_text(&mut bg, &short, left, y + 13, 17., [176, 190, 190]);
+    let left = status_edge - aa_text::text_width(&short, STATUS_FONT);
+    paint_text(
+        &mut bg,
+        &short,
+        left,
+        y + (RAIL / 2) as i32,
+        STATUS_FONT,
+        [176, 190, 190],
+    );
     Ok(bg)
 }
 
@@ -436,9 +476,20 @@ fn rail_point(w: u32, h: u32, x: f64, y: f64) -> Option<(f64, f64)> {
 }
 
 pub(super) fn popup_at(w: u32, h: u32, x: f64, y: f64) -> bool {
+    shortcut_at(w, h, x, y, popup_label_x(), POPUP_SHORTCUT)
+}
+
+pub(super) fn org_at(w: u32, h: u32, x: f64, y: f64) -> bool {
+    shortcut_at(w, h, x, y, org_label_x(), ORG_SHORTCUT)
+}
+pub(super) fn brain_at(w: u32, h: u32, x: f64, y: f64) -> bool {
+    shortcut_at(w, h, x, y, brain_label_x(), BRAIN_SHORTCUT)
+}
+
+fn shortcut_at(w: u32, h: u32, x: f64, y: f64, left: i32, label: &str) -> bool {
     rail_point(w, h, x, y).is_some_and(|(nx, ny)| {
-        let left = f64::from(popup_label_x());
-        let right = left + f64::from(aa_text::text_width(POPUP_SHORTCUT, RAIL_SHORTCUT_FONT));
+        let left = f64::from(left);
+        let right = left + f64::from(aa_text::text_width(label, RAIL_SHORTCUT_FONT));
         ny >= f64::from(CANVAS.1 + RAIL / 2) && (left..right).contains(&nx)
     })
 }
@@ -677,5 +728,25 @@ mod tests {
         assert_eq!(nav_at(1200, 764, 1161., 745.), None);
         assert_eq!(nav_at(1200, 764, 1142., 700.), None);
         assert_eq!(nav_at(0, 0, 0., 0.), None);
+    }
+
+    #[test]
+    fn org_button_has_its_own_scaled_hit_target_not_the_popup_or_floor_controls() {
+        for (w, h) in [SIZE, (820, 820), (2400, 1528)] {
+            let (l, t, vw, vh) = viewport(w, h);
+            let x = f64::from(l) + f64::from(org_label_x() + 4) * f64::from(vw) / f64::from(SIZE.0);
+            let y = f64::from(t)
+                + f64::from(CANVAS.1 + RAIL / 2 + 4) * f64::from(vh) / f64::from(SIZE.1);
+            assert!(org_at(w, h, x, y));
+            assert!(!popup_at(w, h, x, y));
+            assert_eq!(nav_at(w, h, x, y), None);
+            assert!(!org_at(w, h, 0., 0.));
+            let bx =
+                f64::from(l) + f64::from(brain_label_x() + 4) * f64::from(vw) / f64::from(SIZE.0);
+            assert!(brain_at(w, h, bx, y));
+            assert!(!org_at(w, h, bx, y));
+            assert!(!brain_at(w, h, x, y));
+            assert_eq!(nav_at(w, h, bx, y), None);
+        }
     }
 }

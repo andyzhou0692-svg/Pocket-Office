@@ -153,6 +153,122 @@ window, run `pocket-office run` in a terminal and choose the sources to connect.
 Quit the terminal office before reopening the desktop office: both use the
 same local hook socket. Opening the office by itself doesn't connect a source.
 
+### Org chart
+
+Click **Org chart** or press **G** in the office or companion. Select a card for
+its scope, workflows and live helpers. **Esc** backs up one level; closing the
+chart returns to the window that opened it. The existing **Tab** agent tree is unchanged.
+
+The chart reads `org-chart.toml` beside the active `config.toml` each time it
+opens. Without a profile it can still show live sessions, without assigning
+them to anyone. A minimal private profile looks like this:
+
+```toml
+[lead]
+name = "Team lead"
+role = "Sets objectives"
+
+[partner]
+name = "Partner"
+role = "Works alongside the lead"
+
+[[specialists]]
+name = "Planner"
+role = "Planning specialist"
+scope = "Forecasts and scenario analysis"
+workflows = ["Refresh a forecast", "Compare scenarios"]
+```
+
+Select a member, choose **Link a session**, then pick the live session that
+belongs to them. This saves its exact source/session identity locally; it
+does not assign work or change an agent's instructions. Its helpers appear
+automatically as the source reports them. Unlinked sessions aren't guessed
+from names or project content. Optional `office_alias` matches a unique live
+root already explicitly named by a source-prefixed entry in `[agent-names]`.
+Choose an alias outside the recurring roster. Project paths are not session
+IDs for linking. A Codex conversation requires a verified open root rollout
+to be offered in the picker; if the system cannot identify it, it stays
+visible but cannot be selected there.
+To remove a saved link, remove its entry from that person's `sessions` list
+and reopen the chart. Keep the file private: it can contain session identifiers.
+
+If you already maintain a Markdown directory, **replace** the inline profile
+with `team_file = "/absolute/path/to/team.md"`. Use a regular Markdown file,
+not a symlink. Both the profile and the Markdown file must fit in 128 KiB
+each. Mark one lead, one partner and any specialists with unique, stable
+IDs using letters, numbers, underscores or hyphens. For example:
+
+```markdown
+## Coordinator
+<!-- office: lead coordinator -->
+**Role:** Direction
+**Scope:** Priorities
+
+## Editor
+<!-- office: partner editor -->
+**Role:** Review
+**Scope:** Feedback
+
+## Producer
+<!-- office: specialist producer guest:2 -->
+**Role:** Production
+**Scope:** Scheduling
+```
+
+The last token is an optional portrait key. The chart refreshes while open.
+Linking a session updates only `[links.<id>]` in the local TOML, never the
+Markdown. Don't commit either file. If a record is temporarily unreadable,
+the chart marks the last good view as stale. When permanently removing a
+member, also remove their local links; dangling links block a profile reload.
+
+### Second Brain field guide
+
+Press **B** or click **2nd brain** in the illustrated office or companion.
+Left/right changes sections, up/down scrolls, and **B** returns to the
+original window. The page opens its local sources again on each visit and
+checks for changes every few seconds while open. It never executes a hook.
+
+List the local sources you want in `second-brain.toml` beside your active
+`config.toml`. Use absolute paths, or paths relative to the manifest:
+
+```toml
+[[section]]
+title = "Starting a session"
+kind = "markdown"
+file = "operating-guide.md"
+heading = "Startup"
+```
+
+Omit `heading` to read the document without selecting a section. A section
+can also have an optional `intro`. For a dated startup comparison,
+`kind = "startup_metrics"` reads `before.characters` and `after.characters`
+from a saved JSON measurement. Use `kind = "recent_changes"` for a local
+tab-separated change log with named `date`, `area` and `change` columns.
+Keep the manifest outside the repository if it points to private notes.
+
+### Local dialogue experiment
+
+The standalone Mac experiment in `experiments/local-office` is not loaded
+by Pocket Office. With a recent Swift toolchain and an SDK supporting
+Foundation Models, build it separately from that directory:
+
+```sh
+swiftc -parse-as-library Office.swift Run.swift -o "$HOME/local-office"
+"$HOME/local-office" --check "/absolute/path/to/private/profile"
+```
+
+Use a folder outside Git. Supply `cast.json` with a `people` map of two to
+four fictional speakers (traits and sample quotes), and a `bonds` map with
+one `speaker:listener` entry in each direction for every pair. See
+`Checks.swift` for a synthetic example. Use unique keys: the Swift JSON
+decoder may silently ignore a repeated key. Optional `memories.json` holds
+previous exchanges. The check validates these files without calling a model.
+Use `--run` instead of `--check` to try a roughly 30-minute simulation on a
+Mac with the on-device model available. Review any new candidate file
+before replacing memories. There is no remote fallback.
+
+### Terminal and studio
+
 `pocket-office run` (or `pocket-office tui`) opens the terminal office.
 `pocket-office run --theme waterfront` changes only its palette. To open the
 separate one-desk studio, use `pocket-office waterfront` or

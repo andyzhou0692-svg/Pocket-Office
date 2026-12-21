@@ -94,6 +94,7 @@ pub(super) async fn walk_jsonl(path: &Path, decoders: SourceDecoders, ctx: &Watc
         source,
         cursors,
         seen,
+        skipped,
         tx,
         window,
         // `live` is consumed inside `probe_admits` (off `ctx` directly).
@@ -131,6 +132,9 @@ pub(super) async fn walk_jsonl(path: &Path, decoders: SourceDecoders, ctx: &Watc
                 // EACCES must not drop a live session's cursor.
                 cursors.lock().await.remove(path);
                 seen.lock().await.remove(path);
+                if let Some(skipped) = skipped {
+                    skipped.lock().await.remove(path);
+                }
             }
             return;
         }
@@ -206,6 +210,9 @@ pub(super) async fn walk_jsonl(path: &Path, decoders: SourceDecoders, ctx: &Watc
             cursor_now
         );
         cursors.lock().await.insert(path.to_path_buf(), 0);
+        if let Some(skipped) = skipped {
+            skipped.lock().await.remove(path);
+        }
         return;
     }
     if cursor_now == file_len {
@@ -278,6 +285,16 @@ pub(super) async fn walk_jsonl(path: &Path, decoders: SourceDecoders, ctx: &Watc
         // child-end-RELEASED claim (`false`, #246) re-registers here like an
         // absent one.
         let registered = seen.lock().await.get(path) == Some(&true);
+        if let (Some(skipped), true) = (skipped, registered) {
+            let mut skipped = skipped.lock().await;
+            let span = skipped
+                .entry(path.to_owned())
+                .or_insert(cursor_now..file_len);
+            if span.end != cursor_now {
+                span.start = cursor_now;
+            }
+            span.end = file_len;
+        }
         let first_registration = if registered {
             false
         } else {

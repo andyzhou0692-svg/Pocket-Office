@@ -43,16 +43,15 @@ fn given_name(name: &str) -> &str {
         .unwrap_or("")
 }
 
-// Four market spectators and their helmeted performer own the last five
-// outfits. They aren't sessions, even when the trading floor is full.
-pub(super) const EVENT_ONLOOKERS: usize = 4;
-pub(super) const GUEST_LOOKS: usize = wardrobe::COUNT - EVENT_ONLOOKERS - 1;
+// Keep the established guest stride: changing it here would silently re-dress
+// existing sessions when the office lunch ships.
+const RESERVED_LOOKS: usize = 5;
+pub(super) const GUEST_LOOKS: usize = wardrobe::COUNT - RESERVED_LOOKS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Look {
     Named(&'static str),
     Guest(usize),
-    Event(usize),
 }
 
 pub(super) fn canonical(label: &str) -> Option<&'static str> {
@@ -189,7 +188,6 @@ impl Bank {
     fn frames(&self, appearance: impl Into<Look>) -> (&[RgbaImage], &[RgbaImage]) {
         let extra = match appearance.into() {
             Look::Guest(slot) => slot % GUEST_LOOKS,
-            Look::Event(slot) => GUEST_LOOKS + slot,
             Look::Named(name) => {
                 let given = given_name(name);
                 let named = |n: &&str| given.eq_ignore_ascii_case(n);
@@ -358,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn every_possible_live_guest_and_reserved_performer_has_distinct_desk_and_walk_art() {
+    fn every_possible_live_guest_has_distinct_desk_and_walk_art() {
         use std::{
             collections::HashSet,
             hash::{DefaultHasher, Hash, Hasher},
@@ -386,11 +384,7 @@ mod tests {
             .filter_map(canonical)
             .map(Look::Named)
             .collect();
-        for look in named
-            .into_iter()
-            .chain((0..last_tier_end).map(Look::Guest))
-            .chain((0..=EVENT_ONLOOKERS).map(Look::Event))
-        {
+        for look in named.into_iter().chain((0..last_tier_end).map(Look::Guest)) {
             let d = station(look, Action::Working, 0).unwrap();
             let w = walker(look, Direction::Right, 0).unwrap();
             assert!(

@@ -22,6 +22,8 @@ const MAX_DISPLAY_CHARS: usize = 350;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Hit {
     Office,
+    OrgChart,
+    Brain,
     Details,
     Pin,
     Timer,
@@ -50,8 +52,11 @@ impl Rect {
     }
 }
 const OFFICE: Rect = Rect::new(254, 3, 142, 28);
+const ORG: Rect = Rect::new(145, 3, 104, 28);
 const HERO: Rect = Rect::new(14, 45, 128, 99);
 const DETAILS: Rect = Rect::new(155, 116, 159, 25);
+const DETAILS_WITH_GUIDE: Rect = Rect::new(155, 116, 101, 25);
+const GUIDE: Rect = Rect::new(262, 116, 133, 25);
 const PIN: Rect = Rect::new(13, 152, 382, 36);
 const SAVE: Rect = Rect::new(330, 157, 58, 26);
 const CANCEL: Rect = Rect::new(270, 157, 55, 26);
@@ -90,13 +95,17 @@ pub(super) fn hit(m: &Model, w: u32, h: u32, p: (f64, f64)) -> Option<Hit> {
     if m.edit.is_none() && OFFICE.contains(x, y) {
         return Some(Hit::Office);
     }
+    if m.edit.is_none() && ORG.contains(x, y) {
+        return Some(Hit::OrgChart);
+    }
     let controls: &[(Rect, Hit)] = if m.details {
         &[(PREV, Hit::Previous), (NEXT, Hit::Next), (BACK, Hit::Back)]
     } else if m.edit.is_some() {
         &[(SAVE, Hit::Save), (CANCEL, Hit::Cancel)]
     } else {
         &[
-            (DETAILS, Hit::Details),
+            (DETAILS_WITH_GUIDE, Hit::Details),
+            (GUIDE, Hit::Brain),
             (PIN, Hit::Pin),
             (TIMER, Hit::Timer),
         ]
@@ -269,10 +278,16 @@ fn frame(
     c.rect(Rect::new(0, 0, SIZE.0 as i32, 34), PANEL);
     c.rect(Rect::new(0, 33, SIZE.0 as i32, 1), BORDER);
     c.rect(Rect::new(14, 10, 4, 15), GOLD);
-    c.text(25, 6, "Pocket Office", 19., TEXT);
+    let title_size = if interactive && m.edit.is_none() {
+        16.
+    } else {
+        19.
+    };
+    c.text(25, 6, "Pocket Office", title_size, TEXT);
     if !interactive {
         c.text(314, 11, "COMPANION", 12., MUTED);
     } else if m.edit.is_none() {
+        c.button(ORG, "[G] Org chart", false);
         c.button(OFFICE, "[O] Full office", false);
     }
     if m.details {
@@ -341,7 +356,16 @@ fn frame(
     } else if live_pose == CompanionPose::Coffee {
         c.text(left, row, "Check: pocket-office sources", 13., MUTED);
     }
-    c.button(DETAILS, "[A] Details", m.focus == Some(Control::Approvals));
+    if interactive && m.edit.is_none() {
+        c.button(
+            DETAILS_WITH_GUIDE,
+            "[A] Details",
+            m.focus == Some(Control::Approvals),
+        );
+        c.button(GUIDE, "[B] 2nd brain", false);
+    } else {
+        c.button(DETAILS, "[A] Details", m.focus == Some(Control::Approvals));
+    }
     c.panel(
         PIN,
         PANEL,

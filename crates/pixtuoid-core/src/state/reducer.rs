@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::source::registry::{descriptor_for, VisualLiveTransport};
 use crate::source::{AgentEvent, Transport};
-use crate::state::correlation::{Correlation, ToolEventKind};
+use crate::state::correlation::{CodexTurn, Correlation, ToolEventKind};
 use crate::state::{fsm, scope, ActivityState, AgentSlot, SceneState, ToolKind};
 use crate::AgentId;
 
@@ -238,7 +238,7 @@ struct TaskTracking {
 
 #[derive(Debug, Default)]
 pub struct Reducer {
-    /// The seven cross-slot correlation maps + their TTL pruning — see
+    /// The cross-slot correlation maps + their TTL pruning — see
     /// `state/correlation.rs` (the maps moved there verbatim; decisions stay
     /// in the arms below).
     corr: Correlation,
@@ -275,6 +275,9 @@ impl Reducer {
         // SessionStart (Task event arrived before JSONL created the slot).
         self.corr
             .active_tasks
+            .retain(|id, _| scene.agents.contains_key(id));
+        self.corr
+            .codex_turns
             .retain(|id, _| scene.agents.contains_key(id));
         self.corr
             .gated_before_waiting
@@ -347,6 +350,7 @@ impl Reducer {
                 AgentEvent::SessionStart { .. }
                     | AgentEvent::ActivityStart { .. }
                     | AgentEvent::ActivityEnd { .. }
+                    | AgentEvent::CodexToolFinished { .. }
                     | AgentEvent::Waiting { .. }
                     | AgentEvent::Identity { .. }
             );
@@ -396,6 +400,7 @@ impl Reducer {
             &event,
             AgentEvent::ActivityStart { .. }
                 | AgentEvent::ActivityEnd { .. }
+                | AgentEvent::CodexToolFinished { .. }
                 | AgentEvent::Waiting { .. }
         ) {
             scope::refresh_lineage(scene, id, now);
@@ -466,6 +471,7 @@ impl Reducer {
         // time, so it can never self-fire.
         self.fire_pending_b1_cascades(scene, now);
 
+        let tool_finished = matches!(event, AgentEvent::CodexToolFinished { .. });
         match event {
             AgentEvent::SessionStart {
                 agent_id,
@@ -489,6 +495,23 @@ impl Reducer {
                 tool_use_id,
                 detail,
             } => {
+                if scene.agents.get(&agent_id).is_some_and(|slot| {
+                    slot.source.as_ref() == crate::source::codex::SOURCE_NAME
+                        && slot.exiting_at.is_none()
+                }) {
+                    if from == Transport::Jsonl {
+                        self.corr
+                            .codex_turns
+                            .insert(agent_id, CodexTurn::Running(now));
+                    } else if matches!(
+                        self.corr.codex_turns.get(&agent_id),
+                        Some(CodexTurn::Stopped)
+                    ) {
+                        // A new tool releases the fence, but does
+                        // not itself prove the rollout is still running.
+                        self.corr.codex_turns.remove(&agent_id);
+                    }
+                }
                 if !handled_by_task_start {
                     // Resuming to Active (next tool / Codex function_call_output)
                     // makes any pending gated-permission correlation moot.
@@ -516,7 +539,20 @@ impl Reducer {
             AgentEvent::ActivityEnd {
                 agent_id,
                 ref tool_use_id,
+            }
+            | AgentEvent::CodexToolFinished {
+                agent_id,
+                ref tool_use_id,
             } => {
+                if !tool_finished
+                    && tool_use_id.is_none()
+                    && scene.agents.get(&agent_id).is_some_and(|slot| {
+                        slot.source.as_ref() == crate::source::codex::SOURCE_NAME
+                            && slot.exiting_at.is_none()
+                    })
+                {
+                    self.corr.codex_turns.insert(agent_id, CodexTurn::Stopped);
+                }
                 // Skip if this end was already processed by task tracking above.
                 if !handled_by_task_tracking {
                     // A CC permission's *gated* tool finishing resolves the
@@ -531,10 +567,9 @@ impl Reducer {
                     // stale (denied/abandoned) prompt. Resolve it rather than
                     // ghosting "waiting" until the 60-min sweep; Reasonix has
                     // no second transport to self-heal this. The Hook gate is
-                    // load-bearing: Codex's JSONL emits None-id ends per tool
-                    // (it opts out of dedup), and one can race in AFTER a fresh
-                    // PermissionRequest — a JSONL None-id end must keep the
-                    // prompt up, same as the parallel-tool protection above.
+                    // load-bearing: a transcript replay or an untagged Codex
+                    // tool completion racing in AFTER a fresh PermissionRequest
+                    // must not dismiss the prompt.
                     let is_waiting = matches!(
                         scene.agents.get(&agent_id).map(|s| &s.state),
                         Some(ActivityState::Waiting { .. })
@@ -545,7 +580,7 @@ impl Reducer {
                                 self.corr.gated_before_waiting.get(&agent_id).map(|g| &**g)
                                     == Some(tuid)
                             }
-                            None => from == Transport::Hook,
+                            None => !tool_finished && from == Transport::Hook,
                         };
                     if resolves_wait {
                         self.corr.gated_before_waiting.remove(&agent_id);
@@ -571,7 +606,29 @@ impl Reducer {
                         // the slot settles to Idle after ACTIVE_GRACE_WINDOW. A
                         // stale ActivityEnd while Idle, or a parallel tool ending
                         // while Waiting, leaves the timer alone.
-                        if matches!(slot.state, ActivityState::Active { .. }) || resolves_wait {
+                        // A delayed completion for A cannot consume B's
+                        // pending approval ID. An untagged completion may
+                        // still arm the fallback when hooks are all we have.
+                        let current = match &slot.state {
+                            ActivityState::Active { tool_use_id, .. } => tool_use_id.as_deref(),
+                            _ => None,
+                        };
+                        let parallel_end = tool_finished
+                            && current
+                                .zip(tool_use_id.as_deref())
+                                .is_some_and(|(current, done)| current != done);
+                        if !parallel_end
+                            && (matches!(slot.state, ActivityState::Active { .. }) || resolves_wait)
+                        {
+                            if tool_finished
+                                && self.corr.codex_turn_open(agent_id)
+                                && (current.is_none() || tool_use_id.is_some())
+                            {
+                                // The tool is done; a confirmed turn continues
+                                // thinking. Keep the timer as a fallback if
+                                // both Stop and further observations are lost.
+                                fsm::enter_active(slot, None, None, ToolKind::Other, now);
+                            }
                             match delegating_tuid {
                                 Some(tuid) => fsm::enter_delegating(slot, Some(tuid), now),
                                 None => fsm::arm_pending_idle(slot, now),
@@ -617,6 +674,34 @@ impl Reducer {
                     self.corr.child_ledger.entry(agent_id).or_default().ended_at = Some(now);
                 }
                 scope::cascade_exit(scene, agent_id, scope::StampRoot::Yes, now);
+            }
+            AgentEvent::VerifiedRunningTurn {
+                agent_id,
+                fresh_start,
+            } => {
+                // Only a one-shot boundary in a skipped append can release a
+                // Stop. Re-probing that same turn must never revive it.
+                if let Some(slot) = scene.agents.get_mut(&agent_id).filter(|slot| {
+                    from == Transport::Jsonl
+                        && slot.source.as_ref() == crate::source::codex::SOURCE_NAME
+                        && slot.exiting_at.is_none()
+                        && (fresh_start
+                            || self.corr.codex_turn_open(agent_id)
+                            || (slot.pending_idle_at.is_none()
+                                && !matches!(
+                                    self.corr.codex_turns.get(&agent_id),
+                                    Some(CodexTurn::Stopped)
+                                )))
+                }) {
+                    self.corr
+                        .codex_turns
+                        .insert(agent_id, CodexTurn::Running(now));
+                    if matches!(slot.state, ActivityState::Idle) {
+                        fsm::enter_active(slot, None, None, ToolKind::Other, now);
+                        fsm::arm_pending_idle(slot, now);
+                    }
+                    scene.mark_live_generation(agent_id);
+                }
             }
             // #220: refresh the sweep exemption — and NOTHING else. No slot
             // synthesis (only hook tool/permission events are proof of NEW
@@ -994,6 +1079,7 @@ impl Reducer {
                 // (recent_hook_tool_uses / _session_ends) are
                 // TTL-bounded and not per-slot state — gc owns them.
                 self.corr.active_tasks.remove(&agent_id);
+                self.corr.codex_turns.remove(&agent_id);
                 self.corr.gated_before_waiting.remove(&agent_id);
                 self.pending_b1_cascades.remove(&agent_id);
             }
@@ -1043,6 +1129,7 @@ impl Reducer {
                 event,
                 AgentEvent::ActivityStart { .. }
                     | AgentEvent::ActivityEnd { .. }
+                    | AgentEvent::CodexToolFinished { .. }
                     | AgentEvent::Waiting { .. }
             )
         {
@@ -1186,7 +1273,8 @@ impl Reducer {
         let in_task = tasks.is_some_and(|s| !s.is_empty());
         let suppress = match event {
             AgentEvent::ActivityStart { .. } => in_task,
-            AgentEvent::ActivityEnd { tool_use_id, .. } => {
+            AgentEvent::ActivityEnd { tool_use_id, .. }
+            | AgentEvent::CodexToolFinished { tool_use_id, .. } => {
                 let is_task_self_end = tool_use_id
                     .as_ref()
                     .is_some_and(|t| tasks.is_some_and(|s| s.contains(t)));
@@ -1315,6 +1403,10 @@ impl Reducer {
             AgentEvent::ActivityEnd {
                 agent_id,
                 tool_use_id: Some(tuid),
+            }
+            | AgentEvent::CodexToolFinished {
+                agent_id,
+                tool_use_id: Some(tuid),
             } => {
                 if let Some(set) = self.corr.active_tasks.get_mut(agent_id) {
                     if set.remove(tuid) {
@@ -1416,6 +1508,9 @@ impl Reducer {
             let Some(pending) = slot.pending_idle_at else {
                 continue;
             };
+            if self.corr.codex_turn_open(slot.agent_id) {
+                continue;
+            }
             if now
                 .duration_since(pending)
                 .is_ok_and(|d| d >= ACTIVE_GRACE_WINDOW)
@@ -1552,6 +1647,7 @@ impl Reducer {
             // (like the per-agent siblings above) keeps a removed id from
             // exempting a same-id resurrect ghost inside the TTL window.
             self.corr.recent_proof_of_life.remove(&id);
+            self.corr.codex_turns.remove(&id);
             // A CHILD whose end wasn't `as_child` (stale-swept, parent-
             // cascaded, negative-vouched) starts its ledger GC clock at slot
             // removal, keeping the map bounded — and arming the #244-w2 gate
@@ -1569,7 +1665,8 @@ fn event_tool_use_id(ev: &AgentEvent) -> Option<(ToolEventKind, &str)> {
         AgentEvent::ActivityStart { tool_use_id, .. } => {
             tool_use_id.as_deref().map(|t| (ToolEventKind::Start, t))
         }
-        AgentEvent::ActivityEnd { tool_use_id, .. } => {
+        AgentEvent::ActivityEnd { tool_use_id, .. }
+        | AgentEvent::CodexToolFinished { tool_use_id, .. } => {
             tool_use_id.as_deref().map(|t| (ToolEventKind::End, t))
         }
         _ => None,

@@ -5,6 +5,23 @@ use super::*;
 // ===================================================================
 
 #[test]
+fn trading_floor_counter_has_a_descriptive_tooltip() {
+    use pixtuoid_scene::{floor::FloorMeta, layout::SceneLayout};
+    let seed = FloorMeta::for_display_floor(0, 2).floor_seed;
+    let layout = SceneLayout::compute_with_seed(160, 94, Some(8), seed).unwrap();
+    let counter = layout
+        .pod_decor
+        .iter()
+        .find(|decor| decor.kind == pixtuoid_scene::layout::PodDecor::TradingVelcroTarget)
+        .unwrap()
+        .pos;
+    assert_eq!(
+        crate::tui::hit_test::hit_test_furniture(&layout, counter.x, counter.y / 2),
+        Some("Refreshments")
+    );
+}
+
+#[test]
 fn furniture_hit_test_resolves_against_rendered_layout() {
     let scene = scene_with(vec![idle("/hit/0.jsonl", 0, t0())], 16);
     let mut r = build(120, 44, vec![]);
@@ -189,7 +206,7 @@ fn furniture_hit_test_covers_every_kind_on_real_layouts() {
                 PodDecor::TradingClutter => "Trading Floor Clutter",
                 PodDecor::TradingBonusBoard => "Bonus Leaderboard",
                 PodDecor::TradingPhoneBank => "Phone Bank",
-                PodDecor::TradingVelcroTarget => "Velcro Target",
+                PodDecor::TradingVelcroTarget => "Refreshments",
                 PodDecor::ExecutiveRunner => "Executive Gallery Runner",
                 PodDecor::ExecutiveArtWall => "Monumental Art",
                 PodDecor::ExecutiveMoneyPainting => "One Hundred Dollar Oil Painting",

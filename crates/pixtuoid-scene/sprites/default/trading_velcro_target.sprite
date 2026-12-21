@@ -1,20 +1,20 @@
-# 14x18 striped Velcro target for the rare trading-floor stunt.
+# Refreshment counter with a brass-framed menu. Keep the legacy pack key.
 @frame 0
-. . . M M M M M M M M . . .
-. . M r r r r r r r r M . .
-. M r r w w w w w w r r M .
-. M r w w c c c c w w r M .
-M r w w c y y y c w w r r M
-M r w c y y r r y y c w r M
-M r w c y r w w r y c w r M
-M r w c y r w w r y c w r M
-M r w c y y r r y y c w r M
-M r w w c y y y y c w w r M
-M r r w c c c c c c w r r M
-. M r w w w w w w w r M . .
-. M r r r r r r r r r r M .
-. . M M M M M M M M M M . .
-. . . . . d d d d . . . . .
-. . . . . d d d d . . . . .
-. . . . d d . . d d . . . .
-. . . d d d . . d d d . . .
+. . . y y y y y y y y . . .
+. . d n n e e n n n n d . .
+. . d j y y y y y y j d . .
+. . d j j j j j j j j d . .
+. . d j w w w j w w j d . .
+. . d j j j j j j j j d . .
+. . d j w w w j w w j d . .
+. . d j j j j j j j j d . .
+. . d d d d d d d d d d . .
+. . . . . . . . . . . . . .
+. . . w w . . . w w . . . .
+. . K w w K . K w w K . . .
+n x x x x x x x x x x x x n
+d D D D D D D D D D D D D d
+. n D D D D d d D D D D n .
+. n D D y x d d x y D D n .
+. n D D D D d d D D D D n .
+. n d d d d d d d d d d n .

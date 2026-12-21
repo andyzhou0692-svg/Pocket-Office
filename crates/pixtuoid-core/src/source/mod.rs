@@ -161,6 +161,12 @@ pub enum AgentEvent {
         agent_id: AgentId,
         tool_use_id: Option<String>,
     },
+    /// Codex can omit the tool ID, which would otherwise make this
+    /// indistinguishable from a Stop that ends the entire turn.
+    CodexToolFinished {
+        agent_id: AgentId,
+        tool_use_id: Option<String>,
+    },
     Waiting {
         agent_id: AgentId,
         reason: String,
@@ -209,6 +215,14 @@ pub enum AgentEvent {
     /// emissions stop and normal staleness sweeps resume after the TTL.
     ProofOfLife {
         agent_id: AgentId,
+    },
+    /// A process owns this rollout AND its current turn has started but not
+    /// ended. Unlike a mere open descriptor, this is live activity evidence.
+    /// It cannot register a slot, clear a wait, or count as another tool.
+    VerifiedRunningTurn {
+        agent_id: AgentId,
+        /// First proof of a start inside a skipped append, never a re-probe.
+        fresh_start: bool,
     },
     /// Identity context a hook decoder attaches IMMEDIATELY AHEAD of a
     /// tool/permission activity event (#221): hook payloads carry
@@ -294,10 +308,12 @@ impl AgentEvent {
             AgentEvent::SessionStart { agent_id, .. } => *agent_id,
             AgentEvent::ActivityStart { agent_id, .. } => *agent_id,
             AgentEvent::ActivityEnd { agent_id, .. } => *agent_id,
+            AgentEvent::CodexToolFinished { agent_id, .. } => *agent_id,
             AgentEvent::Waiting { agent_id, .. } => *agent_id,
             AgentEvent::Rename { agent_id, .. } => *agent_id,
             AgentEvent::SessionEnd { agent_id, .. } => *agent_id,
             AgentEvent::ProofOfLife { agent_id, .. } => *agent_id,
+            AgentEvent::VerifiedRunningTurn { agent_id, .. } => *agent_id,
             AgentEvent::Identity { agent_id, .. } => *agent_id,
             AgentEvent::ModelInfo { agent_id, .. } => *agent_id,
         }

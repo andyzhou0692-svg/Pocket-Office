@@ -31,6 +31,23 @@ impl Card {
         let x = (x - w / 2).clamp(MARGIN, CANVAS.0 as i32 - w - MARGIN);
         let y = (top - super::badge_height() - BEAK - MARGIN - h).max(MARGIN);
         let mut card = Self { x, y, w, h };
+        // At the serving counter a listener's badge may be higher than
+        // the speaker's. Lift just enough to keep the pointer over its owner.
+        for _ in 0..occupied.len() {
+            let Some(ceiling) = occupied
+                .iter()
+                .filter(|b| card.overlaps(**b))
+                .map(|b| b.y)
+                .min()
+            else {
+                break;
+            };
+            let candidate = ceiling - MARGIN - BEAK - h;
+            if candidate < MARGIN {
+                break;
+            }
+            card.y = candidate;
+        }
         // At most one speaker per real venue, but independent conversations
         // can be neighbors after projection. Try above, then alongside.
         if occupied.iter().any(|b| card.overlaps(*b)) {
@@ -141,9 +158,11 @@ pub(super) fn paint(bg: &mut RgbImage, badges: &mut [(&Actor, i32, i32)]) {
         badge(bg, a, &short, card.x, card.y);
         names.push(card);
     }
-    let mut occupied = Vec::new();
+    let mut occupied = names;
     for &(a, x, top) in badges.iter() {
-        let Some(text) = a.speech else { continue };
+        let Some(text) = a.speech.as_deref() else {
+            continue;
+        };
         let lines = wrap(text);
         let w = lines
             .iter()
@@ -192,6 +211,19 @@ pub(super) fn paint(bg: &mut RgbImage, badges: &mut [(&Actor, i32, i32)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lunch_remark_clears_the_neighbor_and_points_to_the_speaker() {
+        let neighbor = Card::name(840, 254, 60, &[]);
+        let card = Card::above(990, 296, 285, 64, &[neighbor]);
+        assert!(!card.overlaps(neighbor));
+        assert!((card.x..card.x + card.w).contains(&990));
+        assert!(card.y + card.h + BEAK <= neighbor.y - MARGIN);
+        assert!(
+            card.y + card.h + BEAK >= neighbor.y - 2 * MARGIN,
+            "avoid a detached bubble"
+        );
+    }
 
     #[test]
     fn a_complete_turn_wraps_and_neighboring_speakers_get_distinct_cards() {

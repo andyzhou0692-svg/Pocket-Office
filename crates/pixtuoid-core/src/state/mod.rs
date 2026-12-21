@@ -516,8 +516,8 @@ impl DaemonPresence {
 pub struct SceneState {
     pub agents: BTreeMap<AgentId, AgentSlot>,
     pub floor_capacities: [usize; MAX_FLOORS],
-    /// Process-local proof that this exact slot lifetime emitted a live hook
-    /// event. Transcript scans can replay historical Active states, so visual
+    /// Process-local proof of a live transport or a descriptor-confirmed
+    /// running turn. Transcript scans can replay historical Active states, so visual
     /// projections use this generation-keyed set instead of arrival timing.
     #[serde(skip)]
     live_generations: HashMap<AgentId, SystemTime>,
@@ -543,7 +543,7 @@ impl SceneState {
         &mut self.daemons
     }
 
-    /// Whether the exact slot lifetime was observed through a live hook.
+    /// Whether the exact slot lifetime was observed through a live source.
     pub fn is_live_generation(&self, id: AgentId, generation: SystemTime) -> bool {
         self.live_generations.get(&id) == Some(&generation)
     }

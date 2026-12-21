@@ -23,6 +23,7 @@ tests/
 ├── reducer/main.rs           state-machine behavior (1 binary; shared scaffolding lives in main.rs — builders `start`/`delegating_pair` + the apply-DSL `act_start`/`act_end`/`waiting`/`proof_of_life`/`sess_end`)
 │   ├── lifecycle.rs          SessionStart/End arms: registration/capacity, resurrect-in-place, hook synthesis of unknown ids, duplicate-start backfill, `Identity`
 │   ├── activity.rs           per-slot FSM: Active/Idle debounce, Waiting set/resolve gates, active_ms + tool_call_count
+│   ├── codex.rs              running-turn proof, parallel tool completions, approval and stop fences
 │   ├── tasks.rs              active_tasks suppression, hook-wins dedup, drains, b1 cascade grace + waiting-clobber pins
 │   ├── liveness.rs           stale sweeps/timeouts, proof-of-life + vouch exemptions, cascade↓ / liveness↑ / readiness, cycle reap
 │   ├── display.rs            labels: cwd-basename derivation, ghost ordinals, source prefixes, rename
