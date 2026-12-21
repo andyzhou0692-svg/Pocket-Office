@@ -40,7 +40,7 @@ enum Hit {
 pub(super) struct Chart {
     pub(super) unavailable: bool,
     pub(super) tracking_incomplete: bool,
-    pub(super) saving: bool,
+    pub(super) saving: Option<Owner>,
     detail: Option<usize>,
     focus: Option<usize>,
     offset: i32,
@@ -115,7 +115,11 @@ impl Chart {
         self.pending.take()
     }
     pub(super) fn link_result(&mut self, success: bool) {
-        self.result = Some(success);
+        self.result = self
+            .saving
+            .take()
+            .filter(|who| Some(*who) == self.detail.map(owner))
+            .map(|_| success);
     }
     fn start_picker(&mut self) {
         self.picking = true;
@@ -294,7 +298,7 @@ impl Chart {
             .and_then(|i| profile.and_then(|p| person(p, i).map(|v| (i, v))));
         self.candidates = rows
             .iter()
-            .filter(|r| r.linkable && !self.saving && !self.unavailable)
+            .filter(|r| r.linkable && self.saving.is_none() && !self.unavailable)
             .map(|r| (r.id, r.generation))
             .collect();
         if self.picking && !self.candidates.iter().any(|v| Some(*v) == self.chosen) {
@@ -804,7 +808,7 @@ impl Chart {
             self.hits.push((r, Hit::Pick));
             y += 42;
         }
-        if self.saving {
+        if self.saving == Some(owner(i)) {
             y = paragraph(c, x, y, text_w, "Saving link…", MUTED) + GAP;
         } else if let Some(ok) = self.result {
             y = paragraph(

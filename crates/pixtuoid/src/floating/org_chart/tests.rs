@@ -287,6 +287,20 @@ fn explicit_link_picker_never_binds_a_delegate_or_replacement_after_refresh() {
 }
 
 #[test]
+fn a_slow_save_never_confirms_on_another_members_card() {
+    let mut chart = Chart::default();
+    chart.select(Some(1));
+    chart.saving = Some(Owner::Partner);
+    chart.select(Some(2));
+    chart.link_result(true);
+    assert!(chart.saving.is_none());
+    assert_eq!(chart.result, None);
+    chart.saving = Some(Owner::Specialist(0));
+    chart.link_result(true);
+    assert_eq!(chart.result, Some(true));
+}
+
+#[test]
 fn duplicate_office_names_use_distinct_stable_tags_but_never_expose_session_ids() {
     let one = live(Owner::Unbound, "Office session", 0);
     let mut pending = one.clone();

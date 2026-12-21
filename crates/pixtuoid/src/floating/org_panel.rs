@@ -212,8 +212,8 @@ impl Panel {
             .ok()?;
             std::thread::Builder::new().spawn(move || write().ok()).ok()
         });
-        self.chart.saving = self.writer.is_some();
-        if !self.chart.saving {
+        self.chart.saving = Some(who);
+        if self.writer.is_none() {
             self.chart.link_result(false);
         }
         self.cache = None;
@@ -230,7 +230,6 @@ impl Panel {
     ) -> &RgbImage {
         if self.writer.as_ref().is_some_and(|w| w.is_finished()) {
             let updated = self.writer.take().and_then(|w| w.join().ok()).flatten();
-            self.chart.saving = false;
             self.chart.link_result(updated.is_some());
             if let Some(profile) = updated {
                 // Drop any pending read from before the link was saved.
