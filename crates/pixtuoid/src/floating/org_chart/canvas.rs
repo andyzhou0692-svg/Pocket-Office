@@ -79,9 +79,9 @@ impl Canvas {
             }
             let first = ((y as usize * self.image.width() as usize) + x0 as usize) * 3;
             let len = (x1 - x0) as usize * 3;
-            for p in self.image.as_mut()[first..first + len].chunks_exact_mut(3) {
-                p.copy_from_slice(&color);
-            }
+            let (pixels, remainder) = self.image.as_mut()[first..first + len].as_chunks_mut::<3>();
+            debug_assert!(remainder.is_empty());
+            pixels.fill(color);
         }
     }
     pub(in crate::floating) fn panel(&mut self, r: Rect, edge: Color) {
